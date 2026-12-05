@@ -70,6 +70,12 @@ function linksFor(p, name, zone) {
   return L.join('');
 }
 
+// Opiniones de otros viajeros: búsqueda del sitio en Google Maps (muestra puntuación y reseñas).
+function reviewsLink(name, p) {
+  return `<a class="b" href="https://www.google.com/maps/search/?api=1&query=${enc(name)}" target="_blank" rel="noopener">⭐ Opiniones</a>`;
+}
+const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
 /* ---------- Ruta ---------- */
 function routeList(zone = state.zone) {
   return state.order.map(id => state.items[id]).filter(it => it && it.inRoute && (zone === 'all' || it.zone === zone));
@@ -194,7 +200,7 @@ function openSheet(id) {
     <div class="s">${esc(ZONES[it.zone]?.name || '')}${it.min ? ' · visita ≈ ' + fmtMin(it.min) : ''}</div>${d}
     ${it.tip ? `<div class="tip">${esc(it.tip)}</div>` : ''}
     ${it.note ? `<div class="tip">📝 ${esc(it.note)}</div>` : ''}
-    <div class="btns">${linksFor(it, it.name, it.zone)}</div>
+    <div class="btns">${linksFor(it, it.name, it.zone)}${reviewsLink(it.name + ' ' + (ZONES[it.zone]?.name || ''), it)}</div>
     <div class="btns">
       ${it.inRoute ? `<button class="b" onclick="removeFromRoute('${it.id}');openSheet('${it.id}')">➖ Quitar de la ruta</button>`
                    : `<button class="b a" onclick="addToRoute('${it.id}');openSheet('${it.id}')">➕ Añadir a mi ruta</button>`}
@@ -270,9 +276,68 @@ function addResult(i) {
   addToRoute(id);
 }
 
+/* ---------- Buscador del mapa: escribe un sitio y te lleva ---------- */
+let mapResults = [], tempMarker = null;
+async function mapSearch(q) {
+  const box = $('#mres');
+  box.classList.add('on'); box.innerHTML = '<div class="it note">Buscando…</div>';
+  const ref = here();
+  // 1) sitios de la guía y guardados que coinciden
+  const nq = norm(q);
+  const local = Object.values(state.items).filter(it => norm(it.name).includes(nq)).slice(0, 5)
+    .map(it => ({ local: it.id, name: it.name, sub: ZONES[it.zone]?.name || '', lat: it.lat, lng: it.lng, zone: it.zone }));
+  // 2) OpenStreetMap (cerca de ti primero)
+  let osm = [];
+  try {
+    let u = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&countrycodes=pt&accept-language=es&q=${enc(q)}`;
+    if (ref) u += `&viewbox=${ref.lng - .4},${ref.lat + .4},${ref.lng + .4},${ref.lat - .4}`;
+    const r = await fetch(u);
+    osm = (await r.json()).map(x => ({ name: x.name || x.display_name.split(',')[0], sub: x.display_name.split(',').slice(1, 4).join(','), lat: +x.lat, lng: +x.lon }));
+  } catch (e) { /* sin conexión: solo resultados locales */ }
+  mapResults = local.concat(osm.filter(o => !local.some(l => km(l, o) < 0.05)));
+  if (ref) mapResults.sort((a, b) => (a.local ? -1 : 0) - (b.local ? -1 : 0) || km(ref, a) - km(ref, b));
+  box.innerHTML = `<div class="it" style="display:flex;justify-content:space-between;align-items:center"><b>Resultados</b><button class="b" onclick="closeMapSearch()">✕</button></div>` +
+    (mapResults.length ? mapResults.map((x, i) => `<div class="it">
+      <div class="t" onclick="showResult(${i})">${x.local ? '⭐ ' : ''}${esc(x.name)}</div>
+      <div class="s">${esc(x.sub)}${ref ? ' · ' + fmtKm(km(ref, x)) : ''}</div>
+      <div class="btns">${linksFor(x, x.name, x.zone || nearestZone(x))}<button class="b" onclick="showResult(${i})">📍 Ver</button>
+      ${x.local ? '' : `<button class="b a" onclick="resultToRoute(${i})">➕ Ruta</button><button class="b" onclick="resultSave(${i})">⭐</button>`}
+      ${reviewsLink(x.name + ' ' + x.sub.split(',')[0], x)}</div></div>`).join('')
+      : '<div class="it note">Sin resultados. Prueba con otro nombre (p. ej. «Pastéis de Belém», «estación Rossio»).</div>');
+}
+function closeMapSearch() { $('#mres').classList.remove('on'); }
+function showResult(i) {
+  const x = mapResults[i]; closeMapSearch();
+  if (x.local) { map.setView([x.lat, x.lng], 16); openSheet(x.local); return; }
+  if (tempMarker) tempMarker.remove();
+  tempMarker = L.marker([x.lat, x.lng]).addTo(map).bindPopup(esc(x.name)).openPopup();
+  map.setView([x.lat, x.lng], 16);
+}
+function resultToRoute(i) { const x = mapResults[i]; const id = addCustom(x, x.name, 'mio'); closeMapSearch(); if (tempMarker) tempMarker.remove(); addToRoute(id); openSheet(id); }
+function resultSave(i) { const x = mapResults[i]; const id = addCustom(x, x.name, 'mio'); closeMapSearch(); if (tempMarker) tempMarker.remove(); renderAll(); openSheet(id); toast('Guardado ⭐'); }
+
+/* ---------- Qué ver cerca: artículos de Wikipedia con coordenadas ---------- */
+async function wikiNear(ref) {
+  const one = async lang => {
+    const u = `https://${lang}.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=geosearch&ggscoord=${ref.lat}|${ref.lng}&ggsradius=2500&ggslimit=30&prop=coordinates|pageimages|description|extracts&colimit=max&pilimit=max&exintro=1&explaintext=1&exsentences=2&exlimit=max&piprop=thumbnail&pithumbsize=160`;
+    const j = await (await fetch(u)).json();
+    return Object.values(j.query?.pages || {}).filter(p => p.coordinates).map(p => ({
+      name: p.title, lat: p.coordinates[0].lat, lng: p.coordinates[0].lon, desc: p.description || '', text: p.extract || '',
+      img: p.thumbnail?.source || '', url: `https://${lang}.wikipedia.org/wiki/${enc(p.title.replace(/ /g, '_'))}`, lang }));
+  };
+  const [es, pt] = await Promise.all([one('es').catch(() => []), one('pt').catch(() => [])]);
+  const out = es.slice();
+  for (const p of pt) if (!out.some(e => km(e, p) < 0.06 || norm(e.name) === norm(p.name))) out.push(p);
+  // descarta calles, barrios y municipios genéricos sin interés turístico claro
+  const skip = /^(rua|avenida|travessa|calçada|largo do? |estrada|freguesia|bairro)\b|\(freguesia\)|\(lisboa\)$/i;
+  const skipDesc = /freguesia|parroquia|municipio|município|concelho|distrito|localidade|pueblo de|aldea|capital de|regi[oó]n|subregi|área metropolitana|ciudad de/i;
+  return out.filter(p => !skip.test(p.name) && !skipDesc.test(p.desc)).map(p => ({ ...p, d: km(ref, p) })).sort((a, b) => a.d - b.d);
+}
+
 /* ---------- Cerca de mí (OpenStreetMap / Overpass) ---------- */
 const NEAR_CATS = {
-  guia: { name: '⭐ Guía y tus sitios' },
+  guia: { name: '⭐ Recomendados' },
+  wiki: { name: '📖 Qué ver (Wikipedia)' },
   ver: { name: '🏛️ Ver', r: 900, q: '["tourism"~"attraction|viewpoint|museum|gallery|artwork"]["name"];nwr(around:R,LAT,LNG)["historic"~"monument|castle|church|memorial|ruins"]["name"]' },
   comer: { name: '🍽️ Comer', r: 600, q: '["amenity"="restaurant"]["name"]' },
   cafe: { name: '☕ Café/dulce', r: 500, q: '["amenity"~"cafe|ice_cream"]["name"];nwr(around:R,LAT,LNG)["shop"~"pastry|bakery"]["name"]' },
@@ -309,6 +374,25 @@ async function renderNear() {
         <div class="btns">${linksFor(it, it.name, it.zone)}</div></div>`).join('') || '<div class="empty">No hay sitios de la guía a menos de 8 km. Prueba las otras categorías.</div>';
     return;
   }
+  if (nearCat === 'wiki') {
+    const tok = ++nearTok;
+    $('#near').innerHTML = '<div class="note">Buscando lugares con artículo en Wikipedia…</div>';
+    const key = 'wiki:' + ref.lat.toFixed(3) + ',' + ref.lng.toFixed(3);
+    let list = nearCache[key];
+    if (!list) { try { list = await wikiNear(ref); nearCache[key] = list; } catch (e) { list = null; } }
+    if (tok !== nearTok) return;
+    if (!list) { $('#near').innerHTML = '<div class="empty">No se pudo consultar Wikipedia (¿sin conexión?).</div>'; return; }
+    window._wiki = list;
+    $('#near').innerHTML = list.map((x, i) => `<div class="card"><div class="row">
+        ${x.img ? `<img class="thumb" src="${esc(x.img)}" alt="" loading="lazy">` : ''}
+        <div style="flex:1;min-width:0"><div class="t">${esc(x.name)}</div>
+        <div class="s">${fmtKm(x.d)}${x.desc ? ' · ' + esc(x.desc) : ''}</div></div></div>
+        ${x.text ? `<div class="tip">${esc(x.text.slice(0, 260))}${x.text.length > 260 ? '…' : ''}</div>` : ''}
+        <div class="btns">${linksFor(x, x.name, nearestZone(x))}<button class="b a" onclick="wikiAdd(${i},true)">➕ Ruta</button><button class="b" onclick="wikiAdd(${i},false)">⭐</button>
+        ${reviewsLink(x.name, x)}<a class="b" href="${esc(x.url)}" target="_blank" rel="noopener">📖 Leer</a></div></div>`).join('')
+      || '<div class="empty">No hay artículos de Wikipedia a menos de 2,5 km.</div>';
+    return;
+  }
   const c = NEAR_CATS[nearCat];
   const key = nearCat + ':' + ref.lat.toFixed(3) + ',' + ref.lng.toFixed(3);
   const tok = ++nearTok;
@@ -337,6 +421,12 @@ async function renderNear() {
       <div class="btns">${linksFor(x, x.name, nearestZone(x))}<button class="b a" onclick="addNear(${i})">➕ Ruta</button><button class="b" onclick="saveNear(${i})">⭐</button></div></div>`).join('')
     || '<div class="empty">Nada en esta categoría por aquí cerca.</div>';
 }
+function wikiAdd(i, toRoute) {
+  const x = window._wiki[i];
+  const id = addCustom(x, x.name, 'ver', { tip: x.text.slice(0, 200) });
+  if (toRoute) addToRoute(id); else { renderAll(); toast('Guardado ⭐'); }
+  renderNear();
+}
 function catFromTags(t) { return t.amenity === 'restaurant' ? 'comer' : (t.amenity === 'cafe' || t.shop) ? 'cafe' : (t.highway || t.railway || t.aerialway || t.amenity === 'parking') ? 'trans' : t.tourism === 'viewpoint' ? 'mirador' : 'ver'; }
 function addNear(i) { const x = window._near[i]; const id = addCustom(x, x.name, catFromTags(x.t), { tip: kindOf(x.t) }); addToRoute(id); renderNear(); }
 function saveNear(i) { const x = window._near[i]; addCustom(x, x.name, 'mio', { tip: kindOf(x.t) }); renderAll(); toast('Guardado ⭐'); }
@@ -345,27 +435,50 @@ function saveNear(i) { const x = window._near[i]; addCustom(x, x.name, 'mio', { 
 function renderInfo() {
   $('#v-info').innerHTML = `
   <h2>Qué comprar o preparar</h2>
-  <div class="card"><h3>🚇 Dentro de Lisboa</h3><ul>
-    <li><b>Lo más sencillo:</b> pagar con <b>tarjeta bancaria contactless o el móvil</b> en metro, autobuses y tranvías de Carris. Cada persona necesita su propia tarjeta o móvil. Metro ≈ 1,92 € por viaje.</li>
-    <li><b>Si vais a hacer 4 o más viajes en un día:</b> sacad la tarjeta <b>navegante ocasional</b> (0,50 €, en máquinas del metro) y cargad el <b>pase de 24 h Carris/Metro (≈ 7,25 €)</b>. Incluye tranvía 28 y elevadores, que con contactless salen más caros.</li>
-    <li><b>Día de Sintra o Cascais en tren:</b> existe el pase de 24 h Carris/Metro/CP (≈ 11,40 €) que incluye esos trenes.</li>
-    <li><b>Lisboa Card:</b> solo compensa si vais a entrar en varios museos de pago. Comprobad precio y qué trenes incluye en la web oficial de Visit Lisboa.</li>
+  <div class="card"><h3>🚇 Dentro de Lisboa</h3>
+    <table style="width:100%;font-size:13px;border-collapse:collapse">
+      <tr><th align="left">Viaje</th><th align="right">Tarjeta bancaria</th><th align="right">Pase 24 h</th></tr>
+      <tr><td>Metro</td><td align="right">1,92 €</td><td align="right" rowspan="5" style="vertical-align:middle"><b>7,25 €</b><br>todo incluido</td></tr>
+      <tr><td>Autobús Carris</td><td align="right">2,30 €</td></tr>
+      <tr><td>Tranvía (incl. 28 y 15E)</td><td align="right">3,30 €</td></tr>
+      <tr><td>Elevadores Glória/Bica/Lavra</td><td align="right">4,30 €</td></tr>
+      <tr><td>Elevador de Santa Justa</td><td align="right">6,20 €</td></tr>
+    </table>
+    <ul>
+      <li><b>Días de tranvía, elevadores o muchos trayectos:</b> comprad la tarjeta <b>navegante ocasional</b> (0,50 €, una por persona, en las máquinas del metro) y cargad el <b>pase de 24 h Carris/Metro (7,25 €)</b>. Con dos tranvías ya compensa.</li>
+      <li><b>Días de pocos trayectos en metro:</b> pagad directamente con <b>tarjeta bancaria o móvil</b> (1,92 €). En el metro hay que validar la <b>misma tarjeta al entrar y al salir</b>. Cada persona, su tarjeta.</li>
+      <li><b>Saldo «zapping»</b> en la navegante: 1,72 € por viaje de metro/Carris.</li>
+    </ul></div>
+  <div class="card"><h3>🚆 Sintra y Cascais en tren</h3><ul>
+    <li><b>Pase de 24 h Carris/Metro/CP: 11,40 €.</b> Incluye los trenes a Sintra (desde Rossio) y a Cascais (desde Cais do Sodré), además de metro y Carris.</li>
+    <li>Solo el tren, ida y vuelta: <b>5,10 €</b> a Sintra o a Cascais.</li>
+    <li>En Sintra, el <b>bus 434</b> (palacios) es aparte: billete de 24 h ≈ 13,50 €. No lo cubre ni el pase ni la Lisboa Card.</li>
+  </ul></div>
+  <div class="card"><h3>🎫 ¿Lisboa Card?</h3><ul>
+    <li>31 € (24 h), 51 € (48 h), 62 € (72 h). Incluye transporte (también trenes a Sintra y Cascais) y entrada a museos y monumentos.</li>
+    <li>Solo compensa si en esas horas vais a entrar en varios sitios de pago (Jerónimos, Torre de Belém, Santa Justa…). Si no, el pase de 24 h sale mucho más barato.</li>
   </ul></div>
   <div class="card"><h3>🎟️ Reservar con antelación</h3><ul>
-    <li><b>Palácio da Pena:</b> la entrada al palacio tiene hora fija y no admite retraso. Compradla en <a href="https://bilheteira.parquesdesintra.pt/" target="_blank" rel="noopener">bilheteira.parquesdesintra.pt</a>.</li>
+    <li><b>Palácio da Pena:</b> entrada con <b>hora fija</b>, sin tolerancia de retraso. Visita esencial (palacio y parque) 20 € adulto; solo parque 12 €. Comprad en <a href="https://bilheteira.parquesdesintra.pt/" target="_blank" rel="noopener">bilheteira.parquesdesintra.pt</a>.</li>
     <li><b>Jerónimos y Torre de Belém:</b> mejor con entrada comprada para evitar colas.</li>
+    <li><b>Buddha Eden:</b> 7 € (tren interior 8 €). Invierno 9:00–18:00, última entrada 17:30. <b>Cerrado el 25 de diciembre y el 1 de enero.</b></li>
   </ul></div>
   <div class="card"><h3>🚗 Coche</h3><ul>
-    <li><b>Usadlo para:</b> Óbidos + Buddha Eden, Nazaré, Águeda, y opcionalmente Cascais–Guincho–Cabo da Roca.</li>
-    <li><b>No lo uséis para:</b> el centro de Lisboa (aparcar es caro y difícil) ni para subir a Pena en Sintra (acceso restringido). A Sintra, mejor en tren desde Rossio.</li>
-    <li><b>Peajes:</b> muchas autopistas tienen peaje electrónico (sin cabinas). La A8 (hacia Óbidos y Nazaré) sigue siendo de pago. Si el coche es de alquiler, confirmad que lleva dispositivo de peaje. Si es vuestro coche español, comprobad si vuestro telepeaje funciona en Portugal o registrad la matrícula en EasyToll al entrar.</li>
+    <li><b>Usadlo para:</b> Óbidos + Buddha Eden, Nazaré (y Alcobaça/Batalha), Águeda (y Aveiro), y opcionalmente Cascais–Guincho–Cabo da Roca.</li>
+    <li><b>No lo uséis para:</b> el centro de Lisboa (aparcar es caro y difícil) ni para subir a Pena: no se permite el tráfico particular. Sintra tiene control de accesos en la Vila desde julio de 2026. Si vais en coche, dejadlo en el parque de Lourel (gratis) y moveos en el 434.</li>
+    <li><b>Peajes:</b> la <b>A8</b> (Óbidos, Nazaré) y la <b>A1</b> (Águeda) son de pago y muchos tramos son solo electrónicos.
+      <ul>
+        <li><b>Coche español con telepeaje</b> (Via-T de BBVA, Santander, CaixaBank, Bip&Drive, Pagatelia, Solred…): funciona en Portugal si vuestro emisor está en la <a href="https://www.pttolls.com/sites/default/files/Lista%20emissores%20estrangeiros_jul2026.pdf" target="_blank" rel="noopener">lista oficial</a>. Confirmadlo con vuestro banco.</li>
+        <li><b>Sin telepeaje:</b> <b>EasyToll</b> en la frontera (asocia la matrícula a vuestra tarjeta durante 30 días; 1 € + 0,32 € por viaje). Info en <a href="https://www.pttolls.com/" target="_blank" rel="noopener">pttolls.com</a>.</li>
+        <li><b>Coche de alquiler:</b> confirmad que lleva dispositivo de peaje.</li>
+      </ul></li>
   </ul></div>
   <div class="card"><h3>📱 Apps útiles</h3><ul>
-    <li><b>Citymapper:</b> para Lisboa, Belém, Sintra y Cascais.</li>
+    <li><b>Citymapper:</b> Lisboa, Belém, Sintra y Cascais.</li>
     <li><b>Google Maps / Waze:</b> en coche y fuera del área de Lisboa.</li>
-    <li><b>CP:</b> horarios de los trenes a Sintra y Cascais.</li>
+    <li><b>CP:</b> horarios de trenes a Sintra y Cascais.</li>
   </ul></div>
-  <p class="note">Precios y normas comprobados en diciembre de 2026, en su mayoría en fuentes no oficiales. Confirmadlos antes de comprar.</p>
+  <p class="note">Comprobado el 5/12/2026 en webs oficiales (Metro de Lisboa, Carris, CP, Parques de Sintra, Câmara de Sintra, Infraestruturas de Portugal, Bacalhôa). Precios de la Lisboa Card y del bus 434 tomados de sus webs, pero sin poder confirmar la página completa. Las restricciones de Sintra pueden cambiar: hay un recurso judicial pendiente.</p>
 
   <h2>Cómo moverse por zona</h2>
   ${Object.entries(ZONES).map(([k, z]) => `<div class="card"><div class="t">${esc(z.name)}</div><div class="tip">${esc(z.how)}</div></div>`).join('')}
@@ -454,6 +567,7 @@ document.addEventListener('DOMContentLoaded', () => {
     b.classList.toggle('act', b.dataset.m === state.mode);
     b.onclick = () => { state.mode = b.dataset.m; save(); document.querySelectorAll('#mode button').forEach(x => x.classList.toggle('act', x === b)); renderRoute(); };
   });
+  $('#msearch').addEventListener('submit', e => { e.preventDefault(); const v = $('#mq').value.trim(); if (v.length > 1) { $('#mq').blur(); mapSearch(v); } });
   $('#q').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.value.trim().length > 2) { e.target.blur(); search(e.target.value.trim()); } });
   startGPS();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

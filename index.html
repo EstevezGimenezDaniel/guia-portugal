@@ -12,18 +12,28 @@
 <style>
   :root{--pri:#0f4c5c;--acc:#e36414;--ok:#2a9d8f;--bg:#f6f4ef;--card:#fff;--txt:#1d2327;--mut:#6b7280;--bd:#e5e2da;--nav:64px}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-  html,body{margin:0;height:100%;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--txt)}
-  header{position:fixed;top:0;left:0;right:0;z-index:1000;background:var(--pri);color:#fff;padding:calc(env(safe-area-inset-top) + 8px) 12px 8px;display:flex;gap:8px;align-items:center}
+  html,body{margin:0;height:100%;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--txt);overflow:hidden}
+  /* Estructura en columna: cabecera / contenido / barra inferior. El mapa nunca puede tapar la barra. */
+  body{display:flex;flex-direction:column;height:100vh;height:100dvh}
+  header{flex:none;position:relative;z-index:1200;background:var(--pri);color:#fff;padding:calc(env(safe-area-inset-top) + 8px) 12px 8px;display:flex;gap:8px;align-items:center}
   header h1{font-size:17px;margin:0;flex:1;white-space:nowrap}
   header select{font-size:15px;border-radius:8px;border:0;padding:6px 8px;max-width:52vw}
   #gps{width:10px;height:10px;border-radius:50%;background:#aaa;flex:none}
   #gps.on{background:#4ade80;box-shadow:0 0 0 3px rgba(74,222,128,.35)}
-  main{position:fixed;top:calc(env(safe-area-inset-top) + 50px);bottom:calc(var(--nav) + env(safe-area-inset-bottom));left:0;right:0}
+  main{flex:1;position:relative;min-height:0;z-index:1;isolation:isolate;overflow:hidden}
   .view{position:absolute;inset:0;overflow-y:auto;display:none;padding:12px 12px 24px}
   .view.act{display:block}
   #v-map{padding:0}
   #map{position:absolute;inset:0}
-  nav{position:fixed;bottom:0;left:0;right:0;z-index:1000;background:#fff;border-top:1px solid var(--bd);display:flex;padding-bottom:env(safe-area-inset-bottom);height:calc(var(--nav) + env(safe-area-inset-bottom))}
+  nav{flex:none;position:relative;z-index:1200;background:#fff;border-top:1px solid var(--bd);display:flex;padding-bottom:max(env(safe-area-inset-bottom),6px);height:calc(var(--nav) + max(env(safe-area-inset-bottom),6px))}
+  #msearch{position:absolute;top:10px;left:10px;right:10px;z-index:950;display:flex;gap:6px}
+  #msearch input{flex:1;font-size:16px;padding:11px 12px;border-radius:12px;border:1px solid var(--bd);box-shadow:0 2px 8px rgba(0,0,0,.2)}
+  #msearch button{border:0;border-radius:12px;background:var(--pri);color:#fff;font-size:16px;padding:0 14px;box-shadow:0 2px 8px rgba(0,0,0,.2)}
+  #mres{position:absolute;top:58px;left:10px;right:10px;z-index:950;max-height:55%;overflow-y:auto;background:#fff;border-radius:12px;box-shadow:0 4px 14px rgba(0,0,0,.25);display:none}
+  #mres.on{display:block}
+  #mres .it{padding:10px 12px;border-bottom:1px solid var(--bd)}
+  #mres .it:last-child{border-bottom:0}
+  .thumb{width:64px;height:64px;object-fit:cover;border-radius:10px;flex:none;background:#eee}
   nav button{flex:1;border:0;background:none;font-size:12px;color:var(--mut);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
   nav button span{font-size:22px}
   nav button.act{color:var(--pri);font-weight:600}
@@ -53,14 +63,14 @@
   .seg button{flex:1;border:0;background:#fff;padding:8px;font-size:14px}
   .seg button.act{background:var(--pri);color:#fff}
   .empty{color:var(--mut);text-align:center;padding:30px 10px}
-  #sheet{position:fixed;left:0;right:0;bottom:calc(var(--nav) + env(safe-area-inset-bottom));z-index:1100;background:#fff;border-radius:16px 16px 0 0;box-shadow:0 -4px 16px rgba(0,0,0,.2);padding:14px;max-height:60vh;overflow-y:auto;transform:translateY(110%);transition:transform .2s}
+  #sheet{position:absolute;left:0;right:0;bottom:0;z-index:1100;background:#fff;border-radius:16px 16px 0 0;box-shadow:0 -4px 16px rgba(0,0,0,.2);padding:14px;max-height:60vh;overflow-y:auto;transform:translateY(110%);transition:transform .2s}
   #sheet.open{transform:none}
   #sheet .x{float:right;border:0;background:none;font-size:22px}
   .note{font-size:12px;color:var(--mut)}
   .mk{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:#fff;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}
   .mk.r{background:var(--pri)} .mk.v{background:#9ca3af} .mk.s{background:#fff;color:var(--pri);border-color:var(--pri);font-size:13px} .mk.m{background:var(--acc)}
   .me{width:16px;height:16px;border-radius:50%;background:#2563eb;border:3px solid #fff;box-shadow:0 0 0 6px rgba(37,99,235,.25)}
-  #toast{position:fixed;left:50%;bottom:calc(var(--nav) + 20px);transform:translateX(-50%);background:#111;color:#fff;padding:8px 14px;border-radius:20px;font-size:14px;z-index:2000;opacity:0;transition:opacity .2s;pointer-events:none}
+  #toast{position:absolute;left:50%;bottom:20px;transform:translateX(-50%);background:#111;color:#fff;padding:8px 14px;border-radius:20px;font-size:14px;z-index:2000;opacity:0;transition:opacity .2s;pointer-events:none}
   #toast.on{opacity:.92}
 </style>
 </head>
@@ -74,8 +84,13 @@
 <main>
   <section id="v-map" class="view act">
     <div id="map"></div>
-    <button class="fab" style="top:12px" id="btn-center">📍 Yo</button>
-    <button class="fab" style="top:60px" id="btn-save">⭐ Guardar aquí</button>
+    <form id="msearch" autocomplete="off">
+      <input type="search" id="mq" placeholder="🔎 ¿A dónde quieres ir?" enterkeyhint="search">
+      <button type="submit" aria-label="Buscar">Ir</button>
+    </form>
+    <div id="mres"></div>
+    <button class="fab" style="top:66px" id="btn-center">📍 Yo</button>
+    <button class="fab" style="top:114px" id="btn-save">⭐ Guardar aquí</button>
   </section>
 
   <section id="v-route" class="view">
@@ -98,10 +113,9 @@
   </section>
 
   <section id="v-info" class="view info"></section>
+  <div id="sheet"></div>
+  <div id="toast"></div>
 </main>
-
-<div id="sheet"></div>
-<div id="toast"></div>
 
 <nav>
   <button data-v="map" class="act"><span>🗺️</span>Mapa</button>

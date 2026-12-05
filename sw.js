@@ -1,5 +1,5 @@
 // Guarda la app para que abra aunque no haya cobertura (el mapa y las búsquedas sí necesitan datos).
-const V = 'guiapt-v1';
+const V = 'guiapt-v2';
 const SHELL = ['./', 'index.html', 'app.js', 'data.js', 'manifest.webmanifest', 'icon.svg',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css', 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'];
 
