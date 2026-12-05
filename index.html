@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Guía Portugal</title>
+<meta name="theme-color" content="#0f4c5c">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<style>
+  :root{--pri:#0f4c5c;--acc:#e36414;--ok:#2a9d8f;--bg:#f6f4ef;--card:#fff;--txt:#1d2327;--mut:#6b7280;--bd:#e5e2da;--nav:64px}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--txt)}
+  header{position:fixed;top:0;left:0;right:0;z-index:1000;background:var(--pri);color:#fff;padding:calc(env(safe-area-inset-top) + 8px) 12px 8px;display:flex;gap:8px;align-items:center}
+  header h1{font-size:17px;margin:0;flex:1;white-space:nowrap}
+  header select{font-size:15px;border-radius:8px;border:0;padding:6px 8px;max-width:52vw}
+  #gps{width:10px;height:10px;border-radius:50%;background:#aaa;flex:none}
+  #gps.on{background:#4ade80;box-shadow:0 0 0 3px rgba(74,222,128,.35)}
+  main{position:fixed;top:calc(env(safe-area-inset-top) + 50px);bottom:calc(var(--nav) + env(safe-area-inset-bottom));left:0;right:0}
+  .view{position:absolute;inset:0;overflow-y:auto;display:none;padding:12px 12px 24px}
+  .view.act{display:block}
+  #v-map{padding:0}
+  #map{position:absolute;inset:0}
+  nav{position:fixed;bottom:0;left:0;right:0;z-index:1000;background:#fff;border-top:1px solid var(--bd);display:flex;padding-bottom:env(safe-area-inset-bottom);height:calc(var(--nav) + env(safe-area-inset-bottom))}
+  nav button{flex:1;border:0;background:none;font-size:12px;color:var(--mut);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+  nav button span{font-size:22px}
+  nav button.act{color:var(--pri);font-weight:600}
+  .fab{position:absolute;right:12px;z-index:900;border:0;border-radius:24px;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.25);padding:10px 14px;font-size:15px}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:12px;margin-bottom:10px}
+  .row{display:flex;gap:10px;align-items:flex-start}
+  .num{flex:none;width:28px;height:28px;border-radius:50%;background:var(--pri);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px}
+  .num.done{background:#9ca3af}
+  .t{font-weight:600;font-size:16px}
+  .s{color:var(--mut);font-size:13px;margin-top:2px}
+  .tip{font-size:14px;margin-top:6px}
+  .btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .b{border:1px solid var(--bd);background:#fff;border-radius:10px;padding:8px 10px;font-size:14px;color:var(--txt);text-decoration:none;display:inline-flex;align-items:center;gap:4px}
+  .b.p{background:var(--pri);border-color:var(--pri);color:#fff}
+  .b.cm{background:#1fbf5b;border-color:#1fbf5b;color:#fff}
+  .b.a{background:var(--acc);border-color:var(--acc);color:#fff}
+  .chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:6px;margin-bottom:6px}
+  .chip{flex:none;border:1px solid var(--bd);background:#fff;border-radius:20px;padding:6px 12px;font-size:14px}
+  .chip.act{background:var(--pri);color:#fff;border-color:var(--pri)}
+  .leg{font-size:12px;color:var(--mut);margin:-4px 0 6px 40px}
+  h2{font-size:18px;margin:14px 0 8px}
+  h3{font-size:15px;margin:12px 0 4px}
+  .info p,.info li{font-size:14px;line-height:1.45}
+  .info ul{padding-left:20px;margin:4px 0}
+  input[type=search],textarea{width:100%;font-size:16px;padding:10px;border-radius:10px;border:1px solid var(--bd)}
+  .seg{display:flex;border:1px solid var(--bd);border-radius:10px;overflow:hidden;margin:8px 0}
+  .seg button{flex:1;border:0;background:#fff;padding:8px;font-size:14px}
+  .seg button.act{background:var(--pri);color:#fff}
+  .empty{color:var(--mut);text-align:center;padding:30px 10px}
+  #sheet{position:fixed;left:0;right:0;bottom:calc(var(--nav) + env(safe-area-inset-bottom));z-index:1100;background:#fff;border-radius:16px 16px 0 0;box-shadow:0 -4px 16px rgba(0,0,0,.2);padding:14px;max-height:60vh;overflow-y:auto;transform:translateY(110%);transition:transform .2s}
+  #sheet.open{transform:none}
+  #sheet .x{float:right;border:0;background:none;font-size:22px}
+  .note{font-size:12px;color:var(--mut)}
+  .mk{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:#fff;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}
+  .mk.r{background:var(--pri)} .mk.v{background:#9ca3af} .mk.s{background:#fff;color:var(--pri);border-color:var(--pri);font-size:13px} .mk.m{background:var(--acc)}
+  .me{width:16px;height:16px;border-radius:50%;background:#2563eb;border:3px solid #fff;box-shadow:0 0 0 6px rgba(37,99,235,.25)}
+  #toast{position:fixed;left:50%;bottom:calc(var(--nav) + 20px);transform:translateX(-50%);background:#111;color:#fff;padding:8px 14px;border-radius:20px;font-size:14px;z-index:2000;opacity:0;transition:opacity .2s;pointer-events:none}
+  #toast.on{opacity:.92}
+</style>
+</head>
+<body>
+<header>
+  <div id="gps" title="GPS"></div>
+  <h1>🇵🇹 Guía Portugal</h1>
+  <select id="zone" aria-label="Zona"></select>
+</header>
+
+<main>
+  <section id="v-map" class="view act">
+    <div id="map"></div>
+    <button class="fab" style="top:12px" id="btn-center">📍 Yo</button>
+    <button class="fab" style="top:60px" id="btn-save">⭐ Guardar aquí</button>
+  </section>
+
+  <section id="v-route" class="view">
+    <input type="search" id="q" placeholder="🔎 Buscar un sitio para añadir…" autocomplete="off">
+    <div id="qres"></div>
+    <div class="seg" id="mode">
+      <button data-m="walk" class="act">🚶 A pie / transporte</button>
+      <button data-m="car">🚗 Coche</button>
+    </div>
+    <div class="btns" style="margin:0 0 8px"><button class="b p" id="btn-opt">🔀 Reordenar desde mi posición</button></div>
+    <div id="route"></div>
+    <h2>Sugerencias de esta zona</h2>
+    <div id="sugg"></div>
+  </section>
+
+  <section id="v-near" class="view">
+    <div class="chips" id="nchips"></div>
+    <div class="note" id="nfrom"></div>
+    <div id="near"></div>
+  </section>
+
+  <section id="v-info" class="view info"></section>
+</main>
+
+<div id="sheet"></div>
+<div id="toast"></div>
+
+<nav>
+  <button data-v="map" class="act"><span>🗺️</span>Mapa</button>
+  <button data-v="route"><span>🧭</span>Mi ruta</button>
+  <button data-v="near"><span>📡</span>Cerca</button>
+  <button data-v="info"><span>ℹ️</span>Info</button>
+</nav>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

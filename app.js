@@ -1,0 +1,460 @@
+'use strict';
+/* Guía Portugal: mapa, ruta, sitios cercanos y transporte. Todo se guarda en el propio móvil (localStorage). */
+
+const KEY = 'guiaPT.v1';
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const enc = encodeURIComponent;
+const CM_ZONES = ['lisboa', 'belem', 'sintra', 'cascais']; // zonas donde Citymapper es útil (área de Lisboa)
+
+/* ---------- Estado ---------- */
+let state = load();
+let pos = state.lastPos || null; // {lat,lng,acc,t}
+let gpsLive = false;
+
+function load() {
+  let s;
+  try { s = JSON.parse(localStorage.getItem(KEY)); } catch (e) { s = null; }
+  s = s || { items: {}, order: [], zone: 'all', mode: 'walk' };
+  for (const [id, name, zone, cat, lat, lng, tip, min] of SEED) {
+    const cur = s.items[id];
+    s.items[id] = Object.assign({ inRoute: false, visited: false, note: '' }, cur || {}, { id, name, zone, cat, lat, lng, tip, min, custom: false });
+  }
+  for (const it of Object.values(s.items)) if (it.custom && !ZONES[it.zone]) ensureOtros();
+  s.order = (s.order || []).filter(id => s.items[id] && s.items[id].inRoute);
+  return s;
+}
+function save() { localStorage.setItem(KEY, JSON.stringify(state)); }
+function ensureOtros() { if (!ZONES.otros) ZONES.otros = { name: 'Otros sitios', c: [39.5, -8.8], z: 8, car: true, how: 'Sitios que has añadido fuera de las zonas de la guía.' }; }
+
+/* ---------- Utilidades ---------- */
+function km(a, b) {
+  const R = 6371, r = x => x * Math.PI / 180;
+  const dLa = r(b.lat - a.lat), dLo = r(b.lng - a.lng);
+  const h = Math.sin(dLa / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(dLo / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function fmtKm(d) { return d < 1 ? Math.round(d * 1000 / 10) * 10 + ' m' : d.toFixed(d < 10 ? 1 : 0).replace('.', ',') + ' km'; }
+function fmtMin(m) { m = Math.round(m); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0'); }
+function legText(d) {
+  if (state.mode === 'car') { const road = d * 1.35; return `≈ ${fmtKm(road)} · ${fmtMin(road / (road < 6 ? 22 : 70) * 60)} en coche`; }
+  const walk = d * 1.3, mins = walk / 4.5 * 60;
+  return walk > 1.8 ? `≈ ${fmtKm(walk)} · mejor en transporte (a pie ${fmtMin(mins)})` : `≈ ${fmtKm(walk)} · ${fmtMin(mins)} a pie`;
+}
+function nearestZone(p) {
+  let best = null, bd = 1e9;
+  for (const [k, z] of Object.entries(ZONES)) { if (k === 'otros') continue; const d = km(p, { lat: z.c[0], lng: z.c[1] }); if (d < bd) { bd = d; best = k; } }
+  if (bd > 25) { ensureOtros(); return 'otros'; }
+  return best;
+}
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 2200); }
+const inZone = it => state.zone === 'all' || it.zone === state.zone;
+const here = () => pos || (map ? { lat: map.getCenter().lat, lng: map.getCenter().lng } : null);
+
+/* ---------- Enlaces de navegación ---------- */
+function linksFor(p, name, zone) {
+  const L = [];
+  const car = state.mode === 'car';
+  if (!car && (!zone || CM_ZONES.includes(zone))) {
+    let u = `https://citymapper.com/directions?endcoord=${p.lat},${p.lng}&endname=${enc(name)}`;
+    if (pos) u += `&startcoord=${pos.lat},${pos.lng}`;
+    L.push(`<a class="b cm" href="${u}" target="_blank" rel="noopener">🟢 Citymapper</a>`);
+  }
+  if (car) {
+    L.push(`<a class="b p" href="https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}&travelmode=driving" target="_blank" rel="noopener">🚗 Google Maps</a>`);
+    L.push(`<a class="b" href="https://waze.com/ul?ll=${p.lat},${p.lng}&navigate=yes" target="_blank" rel="noopener">Waze</a>`);
+  } else {
+    L.push(`<a class="b" href="https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}&travelmode=transit" target="_blank" rel="noopener">🚇 Maps</a>`);
+    L.push(`<a class="b" href="https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}&travelmode=walking" target="_blank" rel="noopener">🚶 A pie</a>`);
+  }
+  return L.join('');
+}
+
+/* ---------- Ruta ---------- */
+function routeList(zone = state.zone) {
+  return state.order.map(id => state.items[id]).filter(it => it && it.inRoute && (zone === 'all' || it.zone === zone));
+}
+function optimizeGroup(list, start) {
+  // vecino más cercano + mejora 2-opt (ruta abierta)
+  const rest = list.slice(), out = [];
+  let cur = start || rest[0];
+  while (rest.length) {
+    let bi = 0, bd = 1e9;
+    rest.forEach((it, i) => { const d = km(cur, it); if (d < bd) { bd = d; bi = i; } });
+    cur = rest.splice(bi, 1)[0]; out.push(cur);
+  }
+  const pts = start ? [start, ...out] : out;
+  const off = start ? 1 : 0;
+  let improved = true, guard = 0;
+  while (improved && guard++ < 50) {
+    improved = false;
+    for (let i = off; i < pts.length - 1; i++) for (let k = i + 1; k < pts.length; k++) {
+      const a = pts[i - 1], b = pts[i], c = pts[k], d = pts[k + 1];
+      const before = (a ? km(a, b) : 0) + (d ? km(c, d) : 0);
+      const after = (a ? km(a, c) : 0) + (d ? km(b, d) : 0);
+      if (after + 1e-9 < before) { pts.splice(i, k - i + 1, ...pts.slice(i, k + 1).reverse()); improved = true; }
+    }
+  }
+  return pts.slice(off);
+}
+function optimize(zone = state.zone) {
+  const sel = routeList(zone);
+  if (!sel.length) return;
+  const pend = sel.filter(i => !i.visited), done = sel.filter(i => i.visited);
+  const start = pos || null;
+  let ordered = [];
+  if (zone === 'all') {
+    const groups = {};
+    pend.forEach(it => (groups[it.zone] = groups[it.zone] || []).push(it));
+    let cur = start;
+    const keys = Object.keys(groups);
+    while (keys.length) {
+      let bk = 0, bd = 1e9;
+      keys.forEach((k, i) => { const d = cur ? Math.min(...groups[k].map(it => km(cur, it))) : i; if (d < bd) { bd = d; bk = i; } });
+      const k = keys.splice(bk, 1)[0];
+      const g = optimizeGroup(groups[k], cur);
+      ordered.push(...g); cur = g[g.length - 1];
+    }
+  } else ordered = optimizeGroup(pend, start);
+  const ids = new Set(sel.map(i => i.id));
+  state.order = state.order.filter(id => !ids.has(id)).concat(ordered.map(i => i.id), done.map(i => i.id));
+  save();
+}
+function addToRoute(id) {
+  const it = state.items[id]; if (!it) return;
+  it.inRoute = true; it.visited = false;
+  if (!state.order.includes(id)) state.order.push(id);
+  optimize(state.zone === 'all' ? 'all' : it.zone);
+  save(); renderAll(); toast('Añadido a tu ruta');
+}
+function removeFromRoute(id) { const it = state.items[id]; it.inRoute = false; state.order = state.order.filter(x => x !== id); save(); renderAll(); }
+function toggleVisited(id) { const it = state.items[id]; it.visited = !it.visited; if (it.visited) optimize(state.zone === 'all' ? 'all' : it.zone); save(); renderAll(); }
+
+function addCustom(p, name, cat = 'mio', extra = {}) {
+  const id = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  state.items[id] = Object.assign({ id, name, zone: nearestZone(p), cat, lat: +p.lat, lng: +p.lng, tip: '', min: 30, custom: true, inRoute: false, visited: false, note: '' }, extra);
+  save(); fillZones(); return id;
+}
+
+/* ---------- Mapa ---------- */
+let map, layer, meMarker, meCircle, line;
+function initMap() {
+  map = L.map('map', { zoomControl: false }).setView([38.95, -9.15], 8);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+  L.control.zoom({ position: 'bottomleft' }).addTo(map);
+  layer = L.layerGroup().addTo(map);
+  map.on('contextmenu', e => { // pulsación larga
+    const name = prompt('Nombre para este punto (p. ej. "Coche", "Hotel", "Restaurante X"):');
+    if (name) { const id = addCustom({ lat: e.latlng.lat, lng: e.latlng.lng }, name.trim()); renderAll(); openSheet(id); }
+  });
+}
+function icon(cls, txt) { return L.divIcon({ className: '', html: `<div class="mk ${cls}">${txt}</div>`, iconSize: [26, 26], iconAnchor: [13, 13] }); }
+function renderMap() {
+  if (!map) return;
+  layer.clearLayers();
+  const rl = routeList().filter(i => !i.visited);
+  const idx = new Map(rl.map((it, i) => [it.id, i + 1]));
+  for (const it of Object.values(state.items)) {
+    if (!inZone(it)) continue;
+    let ic;
+    if (it.inRoute && !it.visited) ic = icon('r', idx.get(it.id));
+    else if (it.visited) ic = icon('v', '✓');
+    else if (it.custom) ic = icon('m', '⭐');
+    else ic = icon('s', CATS[it.cat]?.icon || '•');
+    L.marker([it.lat, it.lng], { icon: ic, zIndexOffset: it.inRoute ? 500 : 0 }).on('click', () => openSheet(it.id)).addTo(layer);
+  }
+  const pts = rl.map(i => [i.lat, i.lng]);
+  if (pts.length) {
+    if (pos) L.polyline([[pos.lat, pos.lng], pts[0]], { color: '#0f4c5c', weight: 3, dashArray: '4 8', opacity: .6 }).addTo(layer);
+    L.polyline(pts, { color: '#0f4c5c', weight: 4, opacity: .75 }).addTo(layer);
+  }
+}
+function updateMe() {
+  if (!map || !pos) return;
+  const ll = [pos.lat, pos.lng];
+  if (!meMarker) {
+    meMarker = L.marker(ll, { icon: L.divIcon({ className: '', html: '<div class="me"></div>', iconSize: [16, 16], iconAnchor: [8, 8] }), zIndexOffset: 1000 }).addTo(map);
+    meCircle = L.circle(ll, { radius: pos.acc || 30, color: '#2563eb', weight: 1, fillOpacity: .08 }).addTo(map);
+  } else { meMarker.setLatLng(ll); meCircle.setLatLng(ll).setRadius(pos.acc || 30); }
+}
+function fitZone() {
+  if (state.zone === 'all') {
+    const b = L.latLngBounds(Object.values(state.items).map(i => [i.lat, i.lng]));
+    map.fitBounds(b, { padding: [30, 30] });
+  } else { const z = ZONES[state.zone]; map.setView(z.c, z.z); }
+}
+
+/* ---------- Ficha (hoja inferior) ---------- */
+function openSheet(id) {
+  const it = state.items[id]; if (!it) return;
+  const d = pos ? `<div class="s">A ${fmtKm(km(pos, it))} de ti</div>` : '';
+  $('#sheet').innerHTML = `
+    <button class="x" onclick="closeSheet()">✕</button>
+    <div class="t">${CATS[it.cat]?.icon || ''} ${esc(it.name)}</div>
+    <div class="s">${esc(ZONES[it.zone]?.name || '')}${it.min ? ' · visita ≈ ' + fmtMin(it.min) : ''}</div>${d}
+    ${it.tip ? `<div class="tip">${esc(it.tip)}</div>` : ''}
+    ${it.note ? `<div class="tip">📝 ${esc(it.note)}</div>` : ''}
+    <div class="btns">${linksFor(it, it.name, it.zone)}</div>
+    <div class="btns">
+      ${it.inRoute ? `<button class="b" onclick="removeFromRoute('${it.id}');openSheet('${it.id}')">➖ Quitar de la ruta</button>`
+                   : `<button class="b a" onclick="addToRoute('${it.id}');openSheet('${it.id}')">➕ Añadir a mi ruta</button>`}
+      ${it.inRoute ? `<button class="b" onclick="toggleVisited('${it.id}');openSheet('${it.id}')">${it.visited ? '↩️ Pendiente' : '✅ Visitado'}</button>` : ''}
+      <button class="b" onclick="editNote('${it.id}')">📝 Nota</button>
+      ${it.custom ? `<button class="b" onclick="delItem('${it.id}')">🗑️ Borrar</button>` : ''}
+    </div>
+    <div class="note" style="margin-top:8px">${esc(ZONES[it.zone]?.how || '')}</div>`;
+  $('#sheet').classList.add('open');
+}
+function closeSheet() { $('#sheet').classList.remove('open'); }
+function editNote(id) { const it = state.items[id]; const n = prompt('Nota (p. ej. "planta -2, plaza 45"):', it.note || ''); if (n !== null) { it.note = n.trim(); save(); renderAll(); openSheet(id); } }
+function delItem(id) { if (!confirm('¿Borrar este sitio guardado?')) return; delete state.items[id]; state.order = state.order.filter(x => x !== id); save(); closeSheet(); renderAll(); }
+
+/* ---------- Vista Ruta ---------- */
+function renderRoute() {
+  const rl = routeList();
+  let prev = pos, html = '', n = 0;
+  if (!rl.length) html = `<div class="empty">Todavía no hay nada en tu ruta${state.zone !== 'all' ? ' para ' + esc(ZONES[state.zone]?.name) : ''}.<br>Añade sugerencias de abajo, busca un sitio o mantén pulsado el mapa.</div>`;
+  let total = 0;
+  for (const it of rl) {
+    if (!it.visited) {
+      n++;
+      if (prev) { const d = km(prev, it); total += d; html += `<div class="leg">↓ ${legText(d)}${prev === pos ? ' (desde ti)' : ''}</div>`; }
+      prev = it;
+    }
+    html += `<div class="card"><div class="row">
+      <div class="num ${it.visited ? 'done' : ''}">${it.visited ? '✓' : n}</div>
+      <div style="flex:1;min-width:0" onclick="openSheet('${it.id}')">
+        <div class="t">${esc(it.name)}</div>
+        <div class="s">${CATS[it.cat]?.icon || ''} ${esc(ZONES[it.zone]?.name || '')}${it.min ? ' · ≈ ' + fmtMin(it.min) : ''}</div>
+        ${it.note ? `<div class="tip">📝 ${esc(it.note)}</div>` : ''}
+      </div></div>
+      ${it.visited ? '' : `<div class="btns">${linksFor(it, it.name, it.zone)}<button class="b" onclick="toggleVisited('${it.id}')">✅</button><button class="b" onclick="removeFromRoute('${it.id}')">➖</button></div>`}
+    </div>`;
+  }
+  if (n > 1) {
+    const vis = rl.filter(i => !i.visited).reduce((a, i) => a + (i.min || 0), 0);
+    html = `<div class="note" style="margin-bottom:8px">${n} paradas · recorrido ≈ ${fmtKm(total * (state.mode === 'car' ? 1.35 : 1.3))} · visitas ≈ ${fmtMin(vis)} (estimaciones en línea recta corregida, no son tiempos reales)</div>` + html;
+  }
+  $('#route').innerHTML = html;
+
+  // sugerencias de la zona no incluidas en la ruta, por cercanía
+  const ref = here();
+  const sug = Object.values(state.items).filter(it => inZone(it) && !it.inRoute && it.cat !== 'trans')
+    .sort((a, b) => ref ? km(ref, a) - km(ref, b) : 0).slice(0, 25);
+  $('#sugg').innerHTML = sug.map(it => `<div class="card"><div class="row"><div style="flex:1" onclick="openSheet('${it.id}')">
+      <div class="t">${CATS[it.cat]?.icon || ''} ${esc(it.name)}</div>
+      <div class="s">${esc(ZONES[it.zone]?.name || '')}${ref ? ' · ' + fmtKm(km(ref, it)) : ''}</div>
+      ${it.tip ? `<div class="tip">${esc(it.tip)}</div>` : ''}</div>
+      <button class="b a" onclick="addToRoute('${it.id}')">➕</button></div></div>`).join('') || '<div class="empty">Ya tienes todo en la ruta.</div>';
+}
+
+/* ---------- Búsqueda (OpenStreetMap / Nominatim) ---------- */
+let lastResults = [];
+async function search(q) {
+  $('#qres').innerHTML = '<div class="note">Buscando…</div>';
+  const ref = here();
+  let u = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&countrycodes=pt&accept-language=es&q=${enc(q)}`;
+  if (ref) u += `&viewbox=${ref.lng - .3},${ref.lat + .3},${ref.lng + .3},${ref.lat - .3}`;
+  try {
+    const r = await fetch(u); lastResults = await r.json();
+    $('#qres').innerHTML = lastResults.length ? lastResults.map((x, i) => `<div class="card"><div class="row"><div style="flex:1">
+      <div class="t">${esc(x.name || x.display_name.split(',')[0])}</div>
+      <div class="s">${esc(x.display_name.split(',').slice(1, 4).join(','))}${ref ? ' · ' + fmtKm(km(ref, { lat: +x.lat, lng: +x.lon })) : ''}</div></div>
+      <button class="b a" onclick="addResult(${i})">➕</button></div></div>`).join('') : '<div class="note">Sin resultados. Prueba con otro nombre o mantén pulsado el mapa.</div>';
+  } catch (e) { $('#qres').innerHTML = '<div class="note">No se pudo buscar (¿sin conexión?).</div>'; }
+}
+function addResult(i) {
+  const x = lastResults[i];
+  const id = addCustom({ lat: x.lat, lng: x.lon }, x.name || x.display_name.split(',')[0], 'mio');
+  $('#qres').innerHTML = ''; $('#q').value = '';
+  addToRoute(id);
+}
+
+/* ---------- Cerca de mí (OpenStreetMap / Overpass) ---------- */
+const NEAR_CATS = {
+  guia: { name: '⭐ Guía y tus sitios' },
+  ver: { name: '🏛️ Ver', r: 900, q: '["tourism"~"attraction|viewpoint|museum|gallery|artwork"]["name"];nwr(around:R,LAT,LNG)["historic"~"monument|castle|church|memorial|ruins"]["name"]' },
+  comer: { name: '🍽️ Comer', r: 600, q: '["amenity"="restaurant"]["name"]' },
+  cafe: { name: '☕ Café/dulce', r: 500, q: '["amenity"~"cafe|ice_cream"]["name"];nwr(around:R,LAT,LNG)["shop"~"pastry|bakery"]["name"]' },
+  trans: { name: '🚇 Transporte', r: 700, q: '["railway"~"station|halt|tram_stop"]["name"];nwr(around:R,LAT,LNG)["highway"="bus_stop"]["name"];nwr(around:R,LAT,LNG)["aerialway"]["name"]' },
+  park: { name: '🅿️ Aparcar', r: 1200, q: '["amenity"="parking"]["access"!="private"]' },
+};
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+let nearCat = 'guia', nearTok = 0;
+const nearCache = {};
+function kindOf(t) {
+  if (t.amenity === 'restaurant') return (t.cuisine ? 'Restaurante · ' + t.cuisine.replace(/_/g, ' ') : 'Restaurante');
+  if (t.amenity === 'cafe') return 'Café'; if (t.amenity === 'ice_cream') return 'Heladería';
+  if (t.shop === 'pastry') return 'Pastelería'; if (t.shop === 'bakery') return 'Panadería';
+  if (t.station === 'subway' || t.subway === 'yes') return 'Metro';
+  if (t.railway === 'tram_stop') return 'Parada de tranvía'; if (t.railway) return 'Estación';
+  if (t.highway === 'bus_stop') return 'Parada de autobús'; if (t.aerialway) return 'Teleférico/ascensor';
+  if (t.amenity === 'parking') return 'Aparcamiento' + (t.fee === 'no' ? ' · gratis' : t.fee === 'yes' ? ' · de pago' : '');
+  if (t.tourism === 'viewpoint') return 'Mirador'; if (t.tourism === 'museum') return 'Museo';
+  if (t.historic) return 'Histórico'; return 'Lugar de interés';
+}
+async function renderNear() {
+  $('#nchips').innerHTML = Object.entries(NEAR_CATS).map(([k, c]) => `<button class="chip ${k === nearCat ? 'act' : ''}" onclick="nearCat='${k}';renderNear()">${c.name}</button>`).join('');
+  const ref = here();
+  if (!ref) { $('#near').innerHTML = '<div class="empty">Activa la ubicación para ver qué tienes cerca.</div>'; return; }
+  $('#nfrom').textContent = pos ? `Desde tu posición (±${Math.round(pos.acc || 0)} m)` : 'Sin GPS: desde el centro del mapa';
+  if (nearCat === 'guia') {
+    nearTok++;
+    const list = Object.values(state.items).map(it => ({ it, d: km(ref, it) })).filter(x => x.d < 8).sort((a, b) => a.d - b.d).slice(0, 30);
+    $('#near').innerHTML = list.map(({ it, d }) => `<div class="card"><div class="row"><div style="flex:1" onclick="openSheet('${it.id}')">
+        <div class="t">${CATS[it.cat]?.icon || ''} ${esc(it.name)} ${it.inRoute ? (it.visited ? '✓' : '🧭') : ''}</div>
+        <div class="s">${fmtKm(d)} · ${legText(d)}</div>${it.tip ? `<div class="tip">${esc(it.tip)}</div>` : ''}</div>
+        ${it.inRoute ? '' : `<button class="b a" onclick="addToRoute('${it.id}');renderNear()">➕</button>`}</div>
+        <div class="btns">${linksFor(it, it.name, it.zone)}</div></div>`).join('') || '<div class="empty">No hay sitios de la guía a menos de 8 km. Prueba las otras categorías.</div>';
+    return;
+  }
+  const c = NEAR_CATS[nearCat];
+  const key = nearCat + ':' + ref.lat.toFixed(3) + ',' + ref.lng.toFixed(3);
+  const tok = ++nearTok;
+  $('#near').innerHTML = '<div class="note">Buscando en OpenStreetMap… (puede tardar unos segundos)</div>';
+  let els = nearCache[key];
+  if (!els) {
+    const q = `[out:json][timeout:20];(nwr(around:R,LAT,LNG)${c.q};);out center 80;`.replace(/R/g, c.r).replace(/LAT/g, ref.lat.toFixed(5)).replace(/LNG/g, ref.lng.toFixed(5));
+    // Se consulta a varios servidores públicos a la vez y se usa la primera respuesta válida.
+    const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 30000);
+    const ask = ep => fetch(ep, { method: 'POST', body: 'data=' + enc(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal })
+      .then(r => r.ok ? r.json() : Promise.reject(r.status)).then(j => Array.isArray(j.elements) ? j.elements : Promise.reject('no json'));
+    try { els = await Promise.any(OVERPASS.map(ask)); } catch (e) { els = null; }
+    clearTimeout(timer); ctl.abort();
+    if (tok !== nearTok) return; // el usuario cambió de categoría mientras tanto
+    if (!els) { $('#near').innerHTML = '<div class="empty">No se pudo consultar (¿sin conexión o servidor saturado?). Prueba en un momento.</div>'; return; }
+    nearCache[key] = els;
+  }
+  const seen = new Set();
+  const list = els.map(e => {
+    const lat = e.lat ?? e.center?.lat, lng = e.lon ?? e.center?.lon, t = e.tags || {};
+    return { lat, lng, t, name: t.name || (t.amenity === 'parking' ? 'Aparcamiento' : ''), d: km(ref, { lat, lng }) };
+  }).filter(x => x.lat && x.name && !seen.has(x.name + x.t.highway) && seen.add(x.name + x.t.highway)).sort((a, b) => a.d - b.d).slice(0, 40);
+  window._near = list;
+  $('#near').innerHTML = list.map((x, i) => `<div class="card"><div class="t">${esc(x.name)}</div>
+      <div class="s">${esc(kindOf(x.t))} · ${fmtKm(x.d)}${x.t.opening_hours ? ' · 🕒 ' + esc(x.t.opening_hours) : ''}</div>
+      <div class="btns">${linksFor(x, x.name, nearestZone(x))}<button class="b a" onclick="addNear(${i})">➕ Ruta</button><button class="b" onclick="saveNear(${i})">⭐</button></div></div>`).join('')
+    || '<div class="empty">Nada en esta categoría por aquí cerca.</div>';
+}
+function catFromTags(t) { return t.amenity === 'restaurant' ? 'comer' : (t.amenity === 'cafe' || t.shop) ? 'cafe' : (t.highway || t.railway || t.aerialway || t.amenity === 'parking') ? 'trans' : t.tourism === 'viewpoint' ? 'mirador' : 'ver'; }
+function addNear(i) { const x = window._near[i]; const id = addCustom(x, x.name, catFromTags(x.t), { tip: kindOf(x.t) }); addToRoute(id); renderNear(); }
+function saveNear(i) { const x = window._near[i]; addCustom(x, x.name, 'mio', { tip: kindOf(x.t) }); renderAll(); toast('Guardado ⭐'); }
+
+/* ---------- Info ---------- */
+function renderInfo() {
+  $('#v-info').innerHTML = `
+  <h2>Qué comprar o preparar</h2>
+  <div class="card"><h3>🚇 Dentro de Lisboa</h3><ul>
+    <li><b>Lo más sencillo:</b> pagar con <b>tarjeta bancaria contactless o el móvil</b> en metro, autobuses y tranvías de Carris. Cada persona necesita su propia tarjeta o móvil. Metro ≈ 1,92 € por viaje.</li>
+    <li><b>Si vais a hacer 4 o más viajes en un día:</b> sacad la tarjeta <b>navegante ocasional</b> (0,50 €, en máquinas del metro) y cargad el <b>pase de 24 h Carris/Metro (≈ 7,25 €)</b>. Incluye tranvía 28 y elevadores, que con contactless salen más caros.</li>
+    <li><b>Día de Sintra o Cascais en tren:</b> existe el pase de 24 h Carris/Metro/CP (≈ 11,40 €) que incluye esos trenes.</li>
+    <li><b>Lisboa Card:</b> solo compensa si vais a entrar en varios museos de pago. Comprobad precio y qué trenes incluye en la web oficial de Visit Lisboa.</li>
+  </ul></div>
+  <div class="card"><h3>🎟️ Reservar con antelación</h3><ul>
+    <li><b>Palácio da Pena:</b> la entrada al palacio tiene hora fija y no admite retraso. Compradla en <a href="https://bilheteira.parquesdesintra.pt/" target="_blank" rel="noopener">bilheteira.parquesdesintra.pt</a>.</li>
+    <li><b>Jerónimos y Torre de Belém:</b> mejor con entrada comprada para evitar colas.</li>
+  </ul></div>
+  <div class="card"><h3>🚗 Coche</h3><ul>
+    <li><b>Usadlo para:</b> Óbidos + Buddha Eden, Nazaré, Águeda, y opcionalmente Cascais–Guincho–Cabo da Roca.</li>
+    <li><b>No lo uséis para:</b> el centro de Lisboa (aparcar es caro y difícil) ni para subir a Pena en Sintra (acceso restringido). A Sintra, mejor en tren desde Rossio.</li>
+    <li><b>Peajes:</b> muchas autopistas tienen peaje electrónico (sin cabinas). La A8 (hacia Óbidos y Nazaré) sigue siendo de pago. Si el coche es de alquiler, confirmad que lleva dispositivo de peaje. Si es vuestro coche español, comprobad si vuestro telepeaje funciona en Portugal o registrad la matrícula en EasyToll al entrar.</li>
+  </ul></div>
+  <div class="card"><h3>📱 Apps útiles</h3><ul>
+    <li><b>Citymapper:</b> para Lisboa, Belém, Sintra y Cascais.</li>
+    <li><b>Google Maps / Waze:</b> en coche y fuera del área de Lisboa.</li>
+    <li><b>CP:</b> horarios de los trenes a Sintra y Cascais.</li>
+  </ul></div>
+  <p class="note">Precios y normas comprobados en diciembre de 2026, en su mayoría en fuentes no oficiales. Confirmadlos antes de comprar.</p>
+
+  <h2>Cómo moverse por zona</h2>
+  ${Object.entries(ZONES).map(([k, z]) => `<div class="card"><div class="t">${esc(z.name)}</div><div class="tip">${esc(z.how)}</div></div>`).join('')}
+
+  <h2>Uso de la guía</h2>
+  <div class="card"><ul>
+    <li><b>Añadir sitios:</b> desde las sugerencias, con el buscador de «Mi ruta», con ➕ en «Cerca», o <b>manteniendo pulsado el mapa</b>.</li>
+    <li><b>⭐ Guardar aquí:</b> guarda tu posición actual (el coche, el hotel…). Añade una nota con la planta o la plaza.</li>
+    <li>La ruta se reordena sola al añadir o marcar visitado. Pulsa 🔀 para recalcular desde donde estés.</li>
+    <li>Los datos se guardan <b>en este móvil</b>. Para pasarlos al otro móvil, usa la copia de seguridad.</li>
+  </ul></div>
+
+  <h2>Copia de seguridad / pasar al otro móvil</h2>
+  <div class="card">
+    <div class="btns"><button class="b p" onclick="exportData()">📤 Exportar mis datos</button></div>
+    <textarea id="imp" rows="3" placeholder="Pega aquí un código exportado…" style="margin-top:10px"></textarea>
+    <div class="btns"><button class="b" onclick="importData()">📥 Importar</button><button class="b" onclick="resetAll()">♻️ Borrar todo</button></div>
+  </div>
+  <p class="note">Mapa y búsquedas: © colaboradores de OpenStreetMap. Las rutas abren en Citymapper, Google Maps o Waze.</p>`;
+}
+function exportData() {
+  const custom = Object.values(state.items).filter(i => i.custom);
+  const flags = Object.values(state.items).filter(i => !i.custom && (i.inRoute || i.visited || i.note)).map(i => [i.id, i.inRoute, i.visited, i.note]);
+  const code = 'GPT1:' + btoa(unescape(encodeURIComponent(JSON.stringify({ custom, flags, order: state.order }))));
+  if (navigator.share) navigator.share({ title: 'Guía Portugal', text: code }).catch(() => {});
+  else if (navigator.clipboard) navigator.clipboard.writeText(code).then(() => toast('Copiado al portapapeles'));
+  else prompt('Copia este código:', code);
+}
+function importData() {
+  const raw = $('#imp').value.trim();
+  try {
+    const d = JSON.parse(decodeURIComponent(escape(atob(raw.replace(/^GPT1:/, '')))));
+    for (const c of d.custom || []) { if (!ZONES[c.zone]) ensureOtros(); state.items[c.id] = c; }
+    for (const [id, r, v, n] of d.flags || []) if (state.items[id]) Object.assign(state.items[id], { inRoute: r, visited: v, note: n || '' });
+    for (const id of d.order || []) if (state.items[id] && !state.order.includes(id)) state.order.push(id);
+    save(); fillZones(); renderAll(); toast('Datos importados'); $('#imp').value = '';
+  } catch (e) { toast('Código no válido'); }
+}
+function resetAll() { if (confirm('¿Borrar tu ruta y tus sitios guardados de este móvil?')) { localStorage.removeItem(KEY); location.reload(); } }
+
+/* ---------- GPS ---------- */
+function startGPS() {
+  if (!navigator.geolocation) { toast('Este navegador no da ubicación'); return; }
+  let first = true;
+  navigator.geolocation.watchPosition(p => {
+    pos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy, t: Date.now() };
+    gpsLive = true; $('#gps').classList.add('on');
+    state.lastPos = pos; if (first) { save(); first = false; }
+    updateMe();
+    if (document.querySelector('#v-route.act')) renderRoute();
+  }, e => {
+    gpsLive = false; $('#gps').classList.remove('on');
+    toast(e.code === 1 ? 'Permiso de ubicación denegado' : 'Sin señal GPS');
+  }, { enableHighAccuracy: true, maximumAge: 15000, timeout: 30000 });
+}
+
+/* ---------- Navegación entre vistas ---------- */
+function show(v) {
+  document.querySelectorAll('.view').forEach(e => e.classList.toggle('act', e.id === 'v-' + v));
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('act', b.dataset.v === v));
+  closeSheet();
+  if (v === 'map') setTimeout(() => map.invalidateSize(), 50);
+  if (v === 'route') renderRoute();
+  if (v === 'near') renderNear();
+}
+function fillZones() {
+  const sel = $('#zone');
+  sel.innerHTML = `<option value="all">Todas las zonas</option>` + Object.entries(ZONES).map(([k, z]) => `<option value="${k}">${esc(z.name)}</option>`).join('');
+  sel.value = ZONES[state.zone] ? state.zone : 'all';
+}
+function renderAll() { renderMap(); if ($('#v-route.act')) renderRoute(); if ($('#v-near.act')) renderNear(); }
+
+document.addEventListener('DOMContentLoaded', () => {
+  fillZones();
+  initMap(); fitZone(); renderMap(); renderInfo(); updateMe();
+  $('#zone').onchange = e => { state.zone = e.target.value; save(); fitZone(); renderAll(); };
+  document.querySelectorAll('nav button').forEach(b => b.onclick = () => show(b.dataset.v));
+  $('#btn-center').onclick = () => { if (pos) map.setView([pos.lat, pos.lng], 16); else toast('Esperando al GPS…'); };
+  $('#btn-save').onclick = () => {
+    const p = pos || here(); if (!p) return;
+    const name = prompt(pos ? 'Guardar tu posición actual como (p. ej. "Coche aparcado"):' : 'Sin GPS: se guardará el centro del mapa. Nombre:');
+    if (name) { const id = addCustom(p, name.trim()); renderAll(); openSheet(id); }
+  };
+  $('#btn-opt').onclick = () => { optimize(); renderAll(); toast(pos ? 'Ruta reordenada desde tu posición' : 'Ruta reordenada (sin GPS)'); };
+  document.querySelectorAll('#mode button').forEach(b => {
+    b.classList.toggle('act', b.dataset.m === state.mode);
+    b.onclick = () => { state.mode = b.dataset.m; save(); document.querySelectorAll('#mode button').forEach(x => x.classList.toggle('act', x === b)); renderRoute(); };
+  });
+  $('#q').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.value.trim().length > 2) { e.target.blur(); search(e.target.value.trim()); } });
+  startGPS();
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+});
