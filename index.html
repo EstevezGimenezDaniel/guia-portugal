@@ -9,12 +9,25 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<script>
+  // Altura real visible (descontando las barras del navegador del móvil), para que la barra inferior siempre se vea.
+  (function () {
+    function fit() {
+      var h = (window.visualViewport && window.visualViewport.height) || window.innerHeight;
+      document.documentElement.style.setProperty('--app-h', Math.round(h) + 'px');
+    }
+    fit();
+    window.addEventListener('resize', fit);
+    window.addEventListener('orientationchange', function () { setTimeout(fit, 300); });
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', fit);
+  })();
+</script>
 <style>
   :root{--pri:#0f4c5c;--acc:#e36414;--ok:#2a9d8f;--bg:#f6f4ef;--card:#fff;--txt:#1d2327;--mut:#6b7280;--bd:#e5e2da;--nav:64px}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   html,body{margin:0;height:100%;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--txt);overflow:hidden}
   /* Estructura en columna: cabecera / contenido / barra inferior. El mapa nunca puede tapar la barra. */
-  body{display:flex;flex-direction:column;height:100vh;height:100dvh}
+  body{display:flex;flex-direction:column;height:100vh;height:100dvh;height:var(--app-h,100dvh)}
   header{flex:none;position:relative;z-index:1200;background:var(--pri);color:#fff;padding:calc(env(safe-area-inset-top) + 8px) 12px 8px;display:flex;gap:8px;align-items:center}
   header h1{font-size:17px;margin:0;flex:1;white-space:nowrap}
   header select{font-size:15px;border-radius:8px;border:0;padding:6px 8px;max-width:52vw}
@@ -63,7 +76,9 @@
   .seg button{flex:1;border:0;background:#fff;padding:8px;font-size:14px}
   .seg button.act{background:var(--pri);color:#fff}
   .empty{color:var(--mut);text-align:center;padding:30px 10px}
-  #sheet{position:absolute;left:0;right:0;bottom:0;z-index:1100;background:#fff;border-radius:16px 16px 0 0;box-shadow:0 -4px 16px rgba(0,0,0,.2);padding:14px;max-height:60vh;overflow-y:auto;transform:translateY(110%);transition:transform .2s}
+  #sheet{position:absolute;left:0;right:0;bottom:0;z-index:1100;background:#fff;border-radius:16px 16px 0 0;box-shadow:0 -4px 16px rgba(0,0,0,.2);padding:8px 14px 14px;max-height:62%;overflow-y:auto;overscroll-behavior:contain;transform:translateY(110%);transition:transform .2s;visibility:hidden}
+  #sheet.open{visibility:visible}
+  #sheet .grab{width:44px;height:5px;border-radius:3px;background:#d1d5db;margin:0 auto 8px}
   #sheet.open{transform:none}
   #sheet .x{float:right;border:0;background:none;font-size:22px}
   .note{font-size:12px;color:var(--mut)}
@@ -77,7 +92,7 @@
 <body>
 <header>
   <div id="gps" title="GPS"></div>
-  <h1>🇵🇹 Guía Portugal</h1>
+  <h1>🇵🇹 Guía Portugal <small style="font-weight:400;opacity:.7;font-size:11px">v3</small></h1>
   <select id="zone" aria-label="Zona"></select>
 </header>
 
@@ -125,7 +140,7 @@
 </nav>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-<script src="data.js"></script>
-<script src="app.js"></script>
+<script src="data.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

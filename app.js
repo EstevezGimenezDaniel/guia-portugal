@@ -149,6 +149,7 @@ function initMap() {
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
   L.control.zoom({ position: 'bottomleft' }).addTo(map);
   layer = L.layerGroup().addTo(map);
+  map.on('click', () => { closeSheet(); closeMapSearch(); }); // tocar el mapa cierra la ficha
   map.on('contextmenu', e => { // pulsación larga
     const name = prompt('Nombre para este punto (p. ej. "Coche", "Hotel", "Restaurante X"):');
     if (name) { const id = addCustom({ lat: e.latlng.lat, lng: e.latlng.lng }, name.trim()); renderAll(); openSheet(id); }
@@ -195,12 +196,13 @@ function openSheet(id) {
   const it = state.items[id]; if (!it) return;
   const d = pos ? `<div class="s">A ${fmtKm(km(pos, it))} de ti</div>` : '';
   $('#sheet').innerHTML = `
-    <button class="x" onclick="closeSheet()">✕</button>
+    <div class="grab" onclick="closeSheet()"></div>
+    <button class="x" onclick="closeSheet()" aria-label="Cerrar">✕</button>
     <div class="t">${CATS[it.cat]?.icon || ''} ${esc(it.name)}</div>
     <div class="s">${esc(ZONES[it.zone]?.name || '')}${it.min ? ' · visita ≈ ' + fmtMin(it.min) : ''}</div>${d}
+    <div class="btns">${linksFor(it, it.name, it.zone)}${reviewsLink(it.name + ' ' + (ZONES[it.zone]?.name || ''), it)}</div>
     ${it.tip ? `<div class="tip">${esc(it.tip)}</div>` : ''}
     ${it.note ? `<div class="tip">📝 ${esc(it.note)}</div>` : ''}
-    <div class="btns">${linksFor(it, it.name, it.zone)}${reviewsLink(it.name + ' ' + (ZONES[it.zone]?.name || ''), it)}</div>
     <div class="btns">
       ${it.inRoute ? `<button class="b" onclick="removeFromRoute('${it.id}');openSheet('${it.id}')">➖ Quitar de la ruta</button>`
                    : `<button class="b a" onclick="addToRoute('${it.id}');openSheet('${it.id}')">➕ Añadir a mi ruta</button>`}
@@ -209,6 +211,7 @@ function openSheet(id) {
       ${it.custom ? `<button class="b" onclick="delItem('${it.id}')">🗑️ Borrar</button>` : ''}
     </div>
     <div class="note" style="margin-top:8px">${esc(ZONES[it.zone]?.how || '')}</div>`;
+  $('#sheet').scrollTop = 0;
   $('#sheet').classList.add('open');
 }
 function closeSheet() { $('#sheet').classList.remove('open'); }
@@ -570,5 +573,11 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#msearch').addEventListener('submit', e => { e.preventDefault(); const v = $('#mq').value.trim(); if (v.length > 1) { $('#mq').blur(); mapSearch(v); } });
   $('#q').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.value.trim().length > 2) { e.target.blur(); search(e.target.value.trim()); } });
   startGPS();
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    // Busca versión nueva en cada apertura y recarga una vez cuando se instala.
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
+  }
 });
