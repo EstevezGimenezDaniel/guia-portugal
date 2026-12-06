@@ -109,10 +109,14 @@ function exploreInit() {
   map.on('moveend', () => { clearTimeout(exTimer); exTimer = setTimeout(() => exploreMove(), 500); });
   exploreMove();
 }
-function exploreBtn() { const b = $('#btn-ex'); b.textContent = state.explore ? '🔭 Explorar: sí' : '🔭 Explorar: no'; b.classList.toggle('on', !!state.explore); }
+function exploreBtn() { const b = $('#btn-ex'); b.textContent = Object.values(zoneLoading).some(Boolean) ? '⏳ Cargando zona…' : state.explore ? '🔭 Explorar: sí' : '🔭 Explorar: no'; b.classList.toggle('on', !!state.explore); }
 async function exploreMove(force) {
   if (!state.explore || !map) return;
+  // Con una zona elegida, primero se carga la zona entera (una sola consulta); luego, lo que quede fuera, según se mueva el mapa.
+  if (state.zone !== 'all' && ZONES[state.zone] && !zoneLoaded[state.zone]
+    && (map.getZoom() < 15 || zoneBoxes(state.zone).some(b => b.contains(map.getCenter())))) { exploreZone(state.zone); return; }
   if (map.getZoom() < 15) {
+    if (state.zone !== 'all' && zoneLoaded[state.zone] && map.getZoom() >= 10) { renderExplore(); return; }
     exLayer.clearLayers();
     if (!exHinted && map.getZoom() >= 12) { exHinted = true; toast('Acerca el mapa para ver todos los monumentos'); }
     return;
@@ -128,14 +132,62 @@ async function exploreMove(force) {
   if (els) { els.forEach(toPoi); exBoxes.push(b); renderExplore(); }
   else toast('No se pudieron cargar los monumentos (servidor ocupado). Mueve el mapa para reintentar.');
 }
+/* ---------- Explorar toda una zona al elegirla arriba ---------- */
+const zoneLoaded = {}, zoneLoading = {}, zoneTries = {};
+// Agrupa los sitios de la zona en núcleos (p. ej. Óbidos / Buddha Eden / Peniche) y devuelve un recuadro por núcleo.
+function zoneBoxes(zone) {
+  const its = Object.values(state.items).filter(it => it.zone === zone);
+  if (!its.length) { const c = ZONES[zone].c; its.push({ lat: c[0], lng: c[1] }); }
+  const groups = [];
+  for (const it of its) {
+    const g = groups.find(g => g.some(o => km(o, it) < 4));
+    g ? g.push(it) : groups.push([it]);
+  }
+  return groups.map(g => padKm(L.latLngBounds(g.map(i => [i.lat, i.lng])), 1.2));
+}
+function padKm(b, k) {
+  const dLat = k / 111, dLng = k / (111 * Math.cos(b.getCenter().lat * Math.PI / 180));
+  return L.latLngBounds([b.getSouth() - dLat, b.getWest() - dLng], [b.getNorth() + dLat, b.getEast() + dLng]);
+}
+const bboxStr = b => `(${b.getSouth().toFixed(5)},${b.getWest().toFixed(5)},${b.getNorth().toFixed(5)},${b.getEast().toFixed(5)})`;
+async function exploreZone(zone) {
+  if (!ZONES[zone] || zone === 'all') return;
+  if (!state.explore) { state.explore = true; save(); exploreBtn(); }
+  if (zoneLoaded[zone]) { renderExplore(); return; }
+  if (zoneLoading[zone]) return;
+  zoneLoading[zone] = true;
+  toast('🔭 Cargando lo que hay que ver en ' + ZONES[zone].name + '…');
+  const boxes = zoneBoxes(zone);
+  const q = `[out:json][timeout:40];(${boxes.map(b => EX_FILTERS.map(f => 'nwr' + f + bboxStr(b)).join(';')).join(';')};);out center tags 3000;`;
+  const btn = $('#btn-ex'); btn.textContent = '⏳ Cargando zona…';
+  const els = await overpass(q, 50000);
+  zoneLoading[zone] = false; exploreBtn();
+  if (!els) {
+    // Servidores ocupados: se reintenta solo (hasta 3 veces) mientras sigas en esa zona.
+    zoneTries[zone] = (zoneTries[zone] || 0) + 1;
+    if (zoneTries[zone] <= 3) { toast('Servidor ocupado, reintentando…'); setTimeout(() => { if (state.zone === zone) exploreZone(zone); }, 6000 * zoneTries[zone]); }
+    else { zoneTries[zone] = 0; toast('No se pudo cargar la zona ahora. Vuelve a elegirla en un rato.'); }
+    return;
+  }
+  zoneTries[zone] = 0;
+  els.forEach(toPoi); exBoxes.push(...boxes); zoneLoaded[zone] = true;
+  if (state.zone === zone) {
+    const n = [...POIS.values()].filter(p => boxes.some(b => b.contains([p.lat, p.lng]))).length;
+    toast(`🔭 ${n} sitios para ver en ${ZONES[zone].name}. Acerca el mapa para ver todos.`);
+    renderExplore();
+  }
+}
 function savedNear(p) { return Object.values(state.items).some(it => (it.osm && it.osm === p.id) || (km(it, p) < 0.03 && norm(it.name).slice(0, 8) === norm(p.name).slice(0, 8)) || km(it, p) < 0.012); }
 function renderExplore() {
   if (!exLayer) return;
   exLayer.clearLayers();
-  if (!state.explore || map.getZoom() < 15) return;
+  const z = map.getZoom(), zoneMode = state.zone !== 'all' && zoneLoaded[state.zone];
+  if (!state.explore || z < (zoneMode ? 10 : 15)) return;
   const v = map.getBounds().pad(0.1);
-  const list = [...POIS.values()].filter(p => v.contains([p.lat, p.lng]) && !savedNear(p))
-    .sort((a, b) => b.c.score - a.c.score).slice(0, map.getZoom() >= 17 ? 400 : 250);
+  // Con el mapa lejos solo se pintan los sitios más destacados; al acercar aparecen todos.
+  const max = z >= 17 ? 400 : z >= 15 ? 250 : z >= 14 ? 160 : z >= 13 ? 100 : 60;
+  const list = [...POIS.values()].filter(p => v.contains([p.lat, p.lng]) && !savedNear(p) && (z >= 14 || p.c.score >= 2))
+    .sort((a, b) => b.c.score - a.c.score).slice(0, max);
   for (const p of list) {
     const ic = L.divIcon({ className: '', html: `<div class="mk x${p.c.score >= 3 ? ' big' : ''}">${p.c.icon}</div>`, iconSize: [24, 24], iconAnchor: [12, 12] });
     L.marker([p.lat, p.lng], { icon: ic, zIndexOffset: Math.round(p.c.score * 10) }).on('click', ev => { L.DomEvent.stopPropagation(ev); openPoi(p.id); }).addTo(exLayer);

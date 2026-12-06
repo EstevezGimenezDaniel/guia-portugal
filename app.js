@@ -133,6 +133,28 @@ function addToRoute(id) {
   optimize(state.zone === 'all' ? 'all' : it.zone);
   save(); renderAll(); toast('Añadido a tu ruta');
 }
+/* Comenzar ruta: ordena tus sitios por el camino más corto desde donde estás, los numera y te lleva al primero. */
+function startRoute() {
+  if (!routeList().some(i => !i.visited)) return toast('Añade primero sitios a tu ruta (botón ➕ en cada sitio)');
+  optimize(state.zone);
+  state.routeOn = true; save();
+  const pend = routeList().filter(i => !i.visited);
+  show('map'); renderMap();
+  const b = L.latLngBounds(pend.map(i => [i.lat, i.lng])); if (pos) b.extend([pos.lat, pos.lng]);
+  setTimeout(() => { map.fitBounds(b, { padding: [50, 50], maxZoom: 16 }); openSheet(pend[0].id); }, 80);
+  toast(`▶️ ${pend.length} paradas en orden${pos ? ' desde tu posición' : ''}. Empieza por: ${pend[0].name}`);
+}
+// Con la ruta en marcha, al llegar (a menos de 40 m) a la siguiente parada se marca como visitada.
+function routeCheck() {
+  if (!state.routeOn || !pos) return;
+  const nx = routeList().find(i => !i.visited); if (!nx) { state.routeOn = false; save(); return; }
+  if (km(pos, nx) < 0.04) {
+    nx.visited = true; save(); renderAll(); navigator.vibrate?.(200);
+    const after = routeList().find(i => !i.visited);
+    toast(after ? `✅ ${nx.name}. Siguiente: ${after.name}` : '🎉 ¡Ruta terminada!');
+    if (after) openSheet(after.id); else state.routeOn = false;
+  }
+}
 function removeFromRoute(id) { const it = state.items[id]; it.inRoute = false; state.order = state.order.filter(x => x !== id); save(); renderAll(); }
 function toggleVisited(id) { const it = state.items[id]; it.visited = !it.visited; if (it.visited) optimize(state.zone === 'all' ? 'all' : it.zone); save(); renderAll(); }
 
@@ -193,10 +215,14 @@ function fitZone() {
 function openSheet(id) {
   const it = state.items[id]; if (!it) return;
   const d = pos ? `<div class="s">A ${fmtKm(km(pos, it))} de ti</div>` : '';
+  const pend = routeList().filter(i => !i.visited), k = pend.findIndex(i => i.id === id);
+  const stop = it.inRoute && !it.visited && k >= 0 ? `<span class="num" style="display:inline-flex;vertical-align:middle;margin-right:6px">${k + 1}</span>` : '';
+  const next = k >= 0 && pend[k + 1] ? `<button class="b" onclick="openSheet('${pend[k + 1].id}')">➡️ Siguiente: ${k + 2}. ${esc(pend[k + 1].name)}</button>` : '';
   $('#sheet').innerHTML = `
     <div class="grab" onclick="closeSheet()"></div>
     <button class="x" onclick="closeSheet()" aria-label="Cerrar">✕</button>
-    <div class="t">${CATS[it.cat]?.icon || ''} ${esc(it.name)}</div>
+    <div class="t">${stop}${CATS[it.cat]?.icon || ''} ${esc(it.name)}${stop ? ` <small style="font-weight:400;opacity:.7">parada ${k + 1} de ${pend.length}</small>` : ''}</div>
+    ${next ? `<div class="btns">${next}</div>` : ''}
     <div class="s">${esc(ZONES[it.zone]?.name || '')}${it.min ? ' · visita ≈ ' + fmtMin(it.min) : ''}</div>${d}
     <div class="btns">${linksFor(it, it.name, it.zone)}${reviewsLink(it.name + ' ' + (ZONES[it.zone]?.name || ''), it)}${ticketBtn(TICKETS[it.id] || it.web)}</div>
     ${it.tip ? `<div class="tip">${esc(it.tip)}</div>` : ''}
@@ -501,7 +527,7 @@ function startGPS() {
     pos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy, t: Date.now() };
     gpsLive = true; $('#gps').classList.add('on');
     state.lastPos = pos; if (first) { save(); first = false; }
-    updateMe(); tourCheck();
+    updateMe(); tourCheck(); routeCheck();
     if (document.querySelector('#v-route.act')) renderRoute();
   }, e => {
     gpsLive = false; $('#gps').classList.remove('on');
@@ -529,9 +555,22 @@ function renderAll() { renderMap(); if ($('#v-route.act')) renderRoute(); if ($(
 document.addEventListener('DOMContentLoaded', () => {
   fillZones();
   initMap(); fitZone(); renderMap(); renderInfo(); updateMe();
-  $('#zone').onchange = e => { state.zone = e.target.value; save(); fitZone(); renderAll(); };
+  $('#zone').onchange = e => {
+    state.zone = e.target.value; save();
+    if (state.zone !== 'all') show('map'); // al elegir un sitio, se ve en el mapa con todo lo de alrededor
+    fitZone(); renderAll();
+    if (state.zone !== 'all') exploreZone(state.zone);
+  };
   document.querySelectorAll('nav button').forEach(b => b.onclick = () => show(b.dataset.v));
-  $('#btn-center').onclick = () => { if (pos) map.setView([pos.lat, pos.lng], 16); else toast('Esperando al GPS…'); };
+  $('#btn-center').onclick = () => {
+    if (!pos) return toast('Esperando al GPS…');
+    // Mi ubicación: centra el mapa y muestra todo lo que hay alrededor (Explorar + pestaña Cerca desde ti).
+    if (state.refPt) { state.refPt = null; NEAR_CATS.ver.r = 1000; save(); }
+    if (!state.explore) { state.explore = true; save(); exploreBtn(); }
+    closeSheet(); map.setView([pos.lat, pos.lng], 16); renderMap();
+    toast('📍 Mostrando lo que hay cerca de ti');
+  };
+  $('#btn-start').onclick = startRoute;
   $('#btn-save').onclick = () => {
     const p = pos || here(); if (!p) return;
     const name = prompt(pos ? 'Guardar tu posición actual como (p. ej. "Coche aparcado"):' : 'Sin GPS: se guardará el centro del mapa. Nombre:');
