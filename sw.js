@@ -1,7 +1,7 @@
 // Guarda la app para que abra aunque no haya cobertura (el mapa y las búsquedas sí necesitan datos).
 // Con conexión siempre se descarga la versión más reciente (sin caché del navegador).
-const V = 'guiapt-v3';
-const SHELL = ['./', 'index.html', 'app.js?v=3', 'data.js?v=3', 'manifest.webmanifest', 'icon.svg',
+const V = 'guiapt-v4';
+const SHELL = ['./', 'index.html', 'app.js?v=4', 'data.js?v=4', 'explore.js?v=4', 'search.js?v=4', 'icon-192.png', 'manifest.webmanifest', 'icon.svg',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css', 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'];
 
 self.addEventListener('install', e => {

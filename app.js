@@ -150,10 +150,7 @@ function initMap() {
   L.control.zoom({ position: 'bottomleft' }).addTo(map);
   layer = L.layerGroup().addTo(map);
   map.on('click', () => { closeSheet(); closeMapSearch(); }); // tocar el mapa cierra la ficha
-  map.on('contextmenu', e => { // pulsación larga
-    const name = prompt('Nombre para este punto (p. ej. "Coche", "Hotel", "Restaurante X"):');
-    if (name) { const id = addCustom({ lat: e.latlng.lat, lng: e.latlng.lng }, name.trim()); renderAll(); openSheet(id); }
-  });
+  map.on('contextmenu', e => openHere(e.latlng)); // pulsación larga: ¿qué hay aquí? / poner marcador
 }
 function icon(cls, txt) { return L.divIcon({ className: '', html: `<div class="mk ${cls}">${txt}</div>`, iconSize: [26, 26], iconAnchor: [13, 13] }); }
 function renderMap() {
@@ -175,6 +172,7 @@ function renderMap() {
     if (pos) L.polyline([[pos.lat, pos.lng], pts[0]], { color: '#0f4c5c', weight: 3, dashArray: '4 8', opacity: .6 }).addTo(layer);
     L.polyline(pts, { color: '#0f4c5c', weight: 4, opacity: .75 }).addTo(layer);
   }
+  drawTour(layer); drawRef();
 }
 function updateMe() {
   if (!map || !pos) return;
@@ -200,7 +198,7 @@ function openSheet(id) {
     <button class="x" onclick="closeSheet()" aria-label="Cerrar">✕</button>
     <div class="t">${CATS[it.cat]?.icon || ''} ${esc(it.name)}</div>
     <div class="s">${esc(ZONES[it.zone]?.name || '')}${it.min ? ' · visita ≈ ' + fmtMin(it.min) : ''}</div>${d}
-    <div class="btns">${linksFor(it, it.name, it.zone)}${reviewsLink(it.name + ' ' + (ZONES[it.zone]?.name || ''), it)}</div>
+    <div class="btns">${linksFor(it, it.name, it.zone)}${reviewsLink(it.name + ' ' + (ZONES[it.zone]?.name || ''), it)}${ticketBtn(TICKETS[it.id] || it.web)}</div>
     ${it.tip ? `<div class="tip">${esc(it.tip)}</div>` : ''}
     ${it.note ? `<div class="tip">📝 ${esc(it.note)}</div>` : ''}
     <div class="btns">
@@ -279,46 +277,6 @@ function addResult(i) {
   addToRoute(id);
 }
 
-/* ---------- Buscador del mapa: escribe un sitio y te lleva ---------- */
-let mapResults = [], tempMarker = null;
-async function mapSearch(q) {
-  const box = $('#mres');
-  box.classList.add('on'); box.innerHTML = '<div class="it note">Buscando…</div>';
-  const ref = here();
-  // 1) sitios de la guía y guardados que coinciden
-  const nq = norm(q);
-  const local = Object.values(state.items).filter(it => norm(it.name).includes(nq)).slice(0, 5)
-    .map(it => ({ local: it.id, name: it.name, sub: ZONES[it.zone]?.name || '', lat: it.lat, lng: it.lng, zone: it.zone }));
-  // 2) OpenStreetMap (cerca de ti primero)
-  let osm = [];
-  try {
-    let u = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&countrycodes=pt&accept-language=es&q=${enc(q)}`;
-    if (ref) u += `&viewbox=${ref.lng - .4},${ref.lat + .4},${ref.lng + .4},${ref.lat - .4}`;
-    const r = await fetch(u);
-    osm = (await r.json()).map(x => ({ name: x.name || x.display_name.split(',')[0], sub: x.display_name.split(',').slice(1, 4).join(','), lat: +x.lat, lng: +x.lon }));
-  } catch (e) { /* sin conexión: solo resultados locales */ }
-  mapResults = local.concat(osm.filter(o => !local.some(l => km(l, o) < 0.05)));
-  if (ref) mapResults.sort((a, b) => (a.local ? -1 : 0) - (b.local ? -1 : 0) || km(ref, a) - km(ref, b));
-  box.innerHTML = `<div class="it" style="display:flex;justify-content:space-between;align-items:center"><b>Resultados</b><button class="b" onclick="closeMapSearch()">✕</button></div>` +
-    (mapResults.length ? mapResults.map((x, i) => `<div class="it">
-      <div class="t" onclick="showResult(${i})">${x.local ? '⭐ ' : ''}${esc(x.name)}</div>
-      <div class="s">${esc(x.sub)}${ref ? ' · ' + fmtKm(km(ref, x)) : ''}</div>
-      <div class="btns">${linksFor(x, x.name, x.zone || nearestZone(x))}<button class="b" onclick="showResult(${i})">📍 Ver</button>
-      ${x.local ? '' : `<button class="b a" onclick="resultToRoute(${i})">➕ Ruta</button><button class="b" onclick="resultSave(${i})">⭐</button>`}
-      ${reviewsLink(x.name + ' ' + x.sub.split(',')[0], x)}</div></div>`).join('')
-      : '<div class="it note">Sin resultados. Prueba con otro nombre (p. ej. «Pastéis de Belém», «estación Rossio»).</div>');
-}
-function closeMapSearch() { $('#mres').classList.remove('on'); }
-function showResult(i) {
-  const x = mapResults[i]; closeMapSearch();
-  if (x.local) { map.setView([x.lat, x.lng], 16); openSheet(x.local); return; }
-  if (tempMarker) tempMarker.remove();
-  tempMarker = L.marker([x.lat, x.lng]).addTo(map).bindPopup(esc(x.name)).openPopup();
-  map.setView([x.lat, x.lng], 16);
-}
-function resultToRoute(i) { const x = mapResults[i]; const id = addCustom(x, x.name, 'mio'); closeMapSearch(); if (tempMarker) tempMarker.remove(); addToRoute(id); openSheet(id); }
-function resultSave(i) { const x = mapResults[i]; const id = addCustom(x, x.name, 'mio'); closeMapSearch(); if (tempMarker) tempMarker.remove(); renderAll(); openSheet(id); toast('Guardado ⭐'); }
-
 /* ---------- Qué ver cerca: artículos de Wikipedia con coordenadas ---------- */
 async function wikiNear(ref) {
   const one = async lang => {
@@ -352,6 +310,7 @@ const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.k
 let nearCat = 'guia', nearTok = 0;
 const nearCache = {};
 function kindOf(t) {
+  const cl = classifyPOI(t); if (cl) return cl.label;
   if (t.amenity === 'restaurant') return (t.cuisine ? 'Restaurante · ' + t.cuisine.replace(/_/g, ' ') : 'Restaurante');
   if (t.amenity === 'cafe') return 'Café'; if (t.amenity === 'ice_cream') return 'Heladería';
   if (t.shop === 'pastry') return 'Pastelería'; if (t.shop === 'bakery') return 'Panadería';
@@ -364,9 +323,10 @@ function kindOf(t) {
 }
 async function renderNear() {
   $('#nchips').innerHTML = Object.entries(NEAR_CATS).map(([k, c]) => `<button class="chip ${k === nearCat ? 'act' : ''}" onclick="nearCat='${k}';renderNear()">${c.name}</button>`).join('');
-  const ref = here();
+  const ref = nearRef();
   if (!ref) { $('#near').innerHTML = '<div class="empty">Activa la ubicación para ver qué tienes cerca.</div>'; return; }
-  $('#nfrom').textContent = pos ? `Desde tu posición (±${Math.round(pos.acc || 0)} m)` : 'Sin GPS: desde el centro del mapa';
+  $('#nfrom').innerHTML = state.refPt ? `📌 Alrededor de <b>${esc(state.refPt.name)}</b> · <a href="#" onclick="clearRef();return false">usar mi posición</a>`
+    : pos ? `Desde tu posición (±${Math.round(pos.acc || 0)} m) · mantén pulsado el mapa para mirar en otro sitio` : 'Sin GPS: desde el centro del mapa';
   if (nearCat === 'guia') {
     nearTok++;
     const list = Object.values(state.items).map(it => ({ it, d: km(ref, it) })).filter(x => x.d < 8).sort((a, b) => a.d - b.d).slice(0, 30);
@@ -397,12 +357,12 @@ async function renderNear() {
     return;
   }
   const c = NEAR_CATS[nearCat];
-  const key = nearCat + ':' + ref.lat.toFixed(3) + ',' + ref.lng.toFixed(3);
+  const key = nearCat + ':' + c.r + ':' + ref.lat.toFixed(3) + ',' + ref.lng.toFixed(3);
   const tok = ++nearTok;
   $('#near').innerHTML = '<div class="note">Buscando en OpenStreetMap… (puede tardar unos segundos)</div>';
   let els = nearCache[key];
   if (!els) {
-    const q = `[out:json][timeout:20];(nwr(around:R,LAT,LNG)${c.q};);out center 80;`.replace(/R/g, c.r).replace(/LAT/g, ref.lat.toFixed(5)).replace(/LNG/g, ref.lng.toFixed(5));
+    const q = `[out:json][timeout:20];(nwr(around:R,LAT,LNG)${c.q};);out center ${nearCat === 'ver' ? 500 : 80};`.replace(/R/g, c.r).replace(/LAT/g, ref.lat.toFixed(5)).replace(/LNG/g, ref.lng.toFixed(5));
     // Se consulta a varios servidores públicos a la vez y se usa la primera respuesta válida.
     const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 30000);
     const ask = ep => fetch(ep, { method: 'POST', body: 'data=' + enc(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal })
@@ -412,6 +372,17 @@ async function renderNear() {
     if (tok !== nearTok) return; // el usuario cambió de categoría mientras tanto
     if (!els) { $('#near').innerHTML = '<div class="empty">No se pudo consultar (¿sin conexión o servidor saturado?). Prueba en un momento.</div>'; return; }
     nearCache[key] = els;
+  }
+  if (nearCat === 'ver') { // monumentos y más: los más relevantes primero, con ficha completa
+    const seenN = new Set();
+    const pl = els.map(toPoi).filter(p => p && !seenN.has(norm(p.name)) && seenN.add(norm(p.name)))
+      .map(p => ({ p, d: km(ref, p) })).sort((a, b) => (b.p.c.score - b.d * 1.2) - (a.p.c.score - a.d * 1.2)).slice(0, 80);
+    $('#near').innerHTML = pl.map(({ p, d }) => `<div class="card"><div class="row"><div style="flex:1;min-width:0" onclick="openPoi('${p.id}')">
+        <div class="t">${p.c.icon} ${esc(p.name)}</div><div class="s">${esc(p.c.label)} · ${fmtKm(d)}${p.c.score >= 3 ? ' · ⭐ destacado' : ''}</div></div>
+        <button class="b" onclick="openPoi('${p.id}')">ℹ️</button></div>
+        <div class="btns">${linksFor(p, p.name, nearestZone(p))}${ticketBtn(poiWeb(p.t), '🎟️ Web')}<button class="b a" onclick="poiSave('${p.id}',true)">➕</button><button class="b" onclick="poiSave('${p.id}',false)">⭐</button></div></div>`).join('')
+      || '<div class="empty">No hay monumentos registrados cerca.</div>';
+    return;
   }
   const seen = new Set();
   const list = els.map(e => {
@@ -530,7 +501,7 @@ function startGPS() {
     pos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy, t: Date.now() };
     gpsLive = true; $('#gps').classList.add('on');
     state.lastPos = pos; if (first) { save(); first = false; }
-    updateMe();
+    updateMe(); tourCheck();
     if (document.querySelector('#v-route.act')) renderRoute();
   }, e => {
     gpsLive = false; $('#gps').classList.remove('on');
@@ -546,13 +517,14 @@ function show(v) {
   if (v === 'map') setTimeout(() => map.invalidateSize(), 50);
   if (v === 'route') renderRoute();
   if (v === 'near') renderNear();
+  if (v === 'tour') renderTour();
 }
 function fillZones() {
   const sel = $('#zone');
   sel.innerHTML = `<option value="all">Todas las zonas</option>` + Object.entries(ZONES).map(([k, z]) => `<option value="${k}">${esc(z.name)}</option>`).join('');
   sel.value = ZONES[state.zone] ? state.zone : 'all';
 }
-function renderAll() { renderMap(); if ($('#v-route.act')) renderRoute(); if ($('#v-near.act')) renderNear(); }
+function renderAll() { renderMap(); if ($('#v-route.act')) renderRoute(); if ($('#v-near.act')) renderNear(); if ($('#v-tour.act')) renderTour(); }
 
 document.addEventListener('DOMContentLoaded', () => {
   fillZones();
@@ -570,8 +542,9 @@ document.addEventListener('DOMContentLoaded', () => {
     b.classList.toggle('act', b.dataset.m === state.mode);
     b.onclick = () => { state.mode = b.dataset.m; save(); document.querySelectorAll('#mode button').forEach(x => x.classList.toggle('act', x === b)); renderRoute(); };
   });
-  $('#msearch').addEventListener('submit', e => { e.preventDefault(); const v = $('#mq').value.trim(); if (v.length > 1) { $('#mq').blur(); mapSearch(v); } });
+  $('#msearch').addEventListener('submit', e => { e.preventDefault(); const v = $('#mq').value.trim(); if (v.length > 1) { $('#mq').blur(); if (/https?:\/\//.test(v) || coordsFrom(v)) handleSharedText(v); else mapSearch(v); } });
   $('#q').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.value.trim().length > 2) { e.target.blur(); search(e.target.value.trim()); } });
+  exploreInit(); handleShare();
   startGPS();
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     // Busca versión nueva en cada apertura y recarga una vez cuando se instala.

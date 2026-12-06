@@ -7,7 +7,7 @@
 <meta name="theme-color" content="#0f4c5c">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon-192.png">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <script>
   // Altura real visible (descontando las barras del navegador del móvil), para que la barra inferior siempre se vea.
@@ -83,6 +83,13 @@
   #sheet .x{float:right;border:0;background:none;font-size:22px}
   .note{font-size:12px;color:var(--mut)}
   .mk{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:#fff;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}
+  .mk.x{width:24px;height:24px;background:#fff;border:1.5px solid #9ca3af;font-size:13px;box-shadow:0 1px 3px rgba(0,0,0,.35)}
+  .mk.x.big{border-color:var(--acc);border-width:2px}
+  .mk.t{background:var(--acc)} .mk.t.now{width:32px;height:32px;font-size:15px;box-shadow:0 0 0 5px rgba(227,100,20,.3)}
+  .pin{font-size:30px;line-height:30px;filter:drop-shadow(0 2px 2px rgba(0,0,0,.4))}
+  .b.tk{background:#fff7ed;border-color:#fdba74;color:#9a3412;font-weight:600}
+  #btn-ex.on{background:#fff7ed;border:2px solid var(--acc)}
+  nav button{font-size:11px}
   .mk.r{background:var(--pri)} .mk.v{background:#9ca3af} .mk.s{background:#fff;color:var(--pri);border-color:var(--pri);font-size:13px} .mk.m{background:var(--acc)}
   .me{width:16px;height:16px;border-radius:50%;background:#2563eb;border:3px solid #fff;box-shadow:0 0 0 6px rgba(37,99,235,.25)}
   #toast{position:absolute;left:50%;bottom:20px;transform:translateX(-50%);background:#111;color:#fff;padding:8px 14px;border-radius:20px;font-size:14px;z-index:2000;opacity:0;transition:opacity .2s;pointer-events:none}
@@ -92,7 +99,7 @@
 <body>
 <header>
   <div id="gps" title="GPS"></div>
-  <h1>🇵🇹 Guía Portugal <small style="font-weight:400;opacity:.7;font-size:11px">v3</small></h1>
+  <h1>🇵🇹 Guía Portugal <small style="font-weight:400;opacity:.7;font-size:11px">v4</small></h1>
   <select id="zone" aria-label="Zona"></select>
 </header>
 
@@ -127,6 +134,15 @@
     <div id="near"></div>
   </section>
 
+  <section id="v-tour" class="view">
+    <h2 style="margin-top:4px">🚶 Recorrido guiado</h2>
+    <div class="note" id="tourfrom"></div>
+    <div class="s" style="margin:8px 0 4px">¿Cuánto tiempo tienes?</div>
+    <div class="chips" id="tourh"></div>
+    <div class="btns" style="margin:0 0 10px"><button class="b p" onclick="state.tour=null;save();buildTour()">🧭 Crear recorrido</button></div>
+    <div id="tourbox"></div>
+  </section>
+
   <section id="v-info" class="view info"></section>
   <div id="sheet"></div>
   <div id="toast"></div>
@@ -135,12 +151,15 @@
 <nav>
   <button data-v="map" class="act"><span>🗺️</span>Mapa</button>
   <button data-v="route"><span>🧭</span>Mi ruta</button>
+  <button data-v="tour"><span>🚶</span>Recorrido</button>
   <button data-v="near"><span>📡</span>Cerca</button>
   <button data-v="info"><span>ℹ️</span>Info</button>
 </nav>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-<script src="data.js?v=3"></script>
-<script src="app.js?v=3"></script>
+<script src="data.js?v=4"></script>
+<script src="app.js?v=4"></script>
+<script src="explore.js?v=4"></script>
+<script src="search.js?v=4"></script>
 </body>
 </html>
